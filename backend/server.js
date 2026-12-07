@@ -1,0 +1,299 @@
+require('dotenv').config();
+const express = require('express');
+const cors = require('cors');
+const crypto = require('crypto');
+const jwt = require('jsonwebtoken');
+const bcrypt = require('bcryptjs');
+const { Pool } = require('pg');
+
+const app = express();
+app.use(cors());
+app.use(express.json());
+
+const pool = new Pool(
+  process.env.DATABASE_URL
+    ? { connectionString: process.env.DATABASE_URL, ssl: { rejectUnauthorized: false } }
+    : {
+        user: process.env.DB_USER || 'postgres',
+        host: process.env.DB_HOST || 'localhost',
+        database: process.env.DB_NAME || 'attendance_db',
+        password: process.env.DB_PASSWORD,
+        port: process.env.DB_PORT || 5432,
+      }
+);
+
+const JWT_SECRET = process.env.JWT_SECRET || 'smart_attendance_secret_2026';
+
+// Automatically align schema & defaults on startup so legacy NOT NULL columns never fail
+async function ensureSchema() {
+  try {
+    await pool.query(`
+      ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
+      ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'member', 'teacher', 'student'));
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS roll_number VARCHAR(50) UNIQUE;
+
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS teacher_id UUID REFERENCES users(user_id) ON DELETE SET NULL;
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS title VARCHAR(100) DEFAULT 'Lecture Session';
+      ALTER TABLE sessions ALTER COLUMN title SET DEFAULT 'Lecture Session';
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS subject_name VARCHAR(100) DEFAULT 'General Lecture';
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS qr_secret TEXT DEFAULT 'default_qr_secret';
+      ALTER TABLE sessions ALTER COLUMN qr_secret SET DEFAULT 'default_qr_secret';
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;
+      ALTER TABLE sessions ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+    `);
+
+    // Drop NOT NULL on any legacy optional columns on sessions (except primary key session_id)
+    const legacyCols = await pool.query(`
+      SELECT column_name
+      FROM information_schema.columns
+      WHERE table_name = 'sessions'
+        AND is_nullable = 'NO'
+        AND column_default IS NULL
+        AND column_name <> 'session_id'
+    `);
+    for (const row of legacyCols.rows) {
+      await pool.query(`ALTER TABLE sessions ALTER COLUMN "${row.column_name}" DROP NOT NULL`);
+    }
+
+    console.log('Database schema verified');
+  } catch (err) {
+    console.error('Schema check warning:', err.message);
+  }
+}
+ensureSchema();
+
+// Haversine distance in meters
+function getDistanceMeters(lat1, lon1, lat2, lon2) {
+  const R = 6371e3;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+}
+
+// Role-based JWT Auth Middleware
+function authenticateRole(requiredRole) {
+  return (req, res, next) => {
+    const authHeader = req.headers.authorization;
+    if (!authHeader?.startsWith('Bearer ')) {
+      return res.status(401).json({ error: 'Missing login token' });
+    }
+    try {
+      const decoded = jwt.verify(authHeader.split(' ')[1], JWT_SECRET);
+      if (requiredRole && decoded.role !== requiredRole) {
+        return res.status(403).json({ error: `Access restricted to ${requiredRole}s only` });
+      }
+      req.user = decoded;
+      next();
+    } catch {
+      return res.status(401).json({ error: 'Invalid or expired session' });
+    }
+  };
+}
+
+// 1. Register Teacher or Student
+app.post('/api/auth/register', async (req, res) => {
+  const { full_name, email, password, role, roll_number } = req.body;
+  if (!full_name || !email || !password || !['teacher', 'student'].includes(role)) {
+    return res.status(400).json({ error: 'Name, email, password, and valid role are required.' });
+  }
+  try {
+    const hash = await bcrypt.hash(password, 10);
+    const result = await pool.query(
+      `INSERT INTO users (full_name, email, password_hash, role, roll_number)
+       VALUES ($1, $2, $3, $4, $5)
+       RETURNING user_id AS id, full_name, email, role, roll_number`,
+      [full_name, email.toLowerCase(), hash, role, role === 'student' ? roll_number || null : null]
+    );
+    const user = result.rows[0];
+    const token = jwt.sign({ id: user.id, role: user.role, name: user.full_name }, JWT_SECRET, {
+      expiresIn: '12h',
+    });
+    res.json({ token, user });
+  } catch (err) {
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'Email or Roll Number already registered.' });
+    }
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 2. Role-Enforced Login
+app.post('/api/auth/login', async (req, res) => {
+  const { email, password, expectedRole } = req.body;
+  try {
+    const result = await pool.query('SELECT * FROM users WHERE email = $1', [email.toLowerCase()]);
+    const user = result.rows[0];
+    if (!user || !user.password_hash) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+    if (expectedRole && user.role !== expectedRole) {
+      return res.status(403).json({
+        error: `This account is registered as a ${user.role}. Please use the ${user.role} portal.`,
+      });
+    }
+    const valid = await bcrypt.compare(password, user.password_hash);
+    if (!valid) {
+      return res.status(401).json({ error: 'Invalid email or password.' });
+    }
+
+    const token = jwt.sign({ id: user.user_id, role: user.role, name: user.full_name }, JWT_SECRET, {
+      expiresIn: '12h',
+    });
+    res.json({
+      token,
+      user: {
+        id: user.user_id,
+        full_name: user.full_name,
+        email: user.email,
+        role: user.role,
+        roll_number: user.roll_number,
+      },
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 3. Teacher: Generate Rotating QR Token (15s expiry, populates qr_secret, title & subject_name)
+app.get('/api/qr-token', authenticateRole('teacher'), async (req, res) => {
+  try {
+    let sessionRes = await pool.query(
+      'SELECT * FROM sessions WHERE teacher_id = $1 AND is_active = TRUE ORDER BY created_at DESC LIMIT 1',
+      [req.user.id]
+    );
+    if (sessionRes.rows.length === 0) {
+      const subject = req.query.subject || 'Lecture Session';
+      const secret = crypto.randomBytes(24).toString('hex');
+      sessionRes = await pool.query(
+        `INSERT INTO sessions (teacher_id, title, subject_name, qr_secret, is_active)
+         VALUES ($1, $2, $2, $3, TRUE)
+         RETURNING *`,
+        [req.user.id, subject, secret]
+      );
+    }
+    const session = sessionRes.rows[0];
+    const qrToken = jwt.sign(
+      { sessionId: session.session_id, teacherId: req.user.id },
+      JWT_SECRET,
+      { expiresIn: '15s' }
+    );
+    res.json({
+      token: qrToken,
+      sessionId: session.session_id,
+      subject: session.subject_name || session.title,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 4. Student: Verify QR Scan & Log Attendance
+app.post('/api/mark-attendance', authenticateRole('student'), async (req, res) => {
+  const { qrToken, latitude, longitude } = req.body;
+  try {
+    const decodedQr = jwt.verify(qrToken, JWT_SECRET);
+    const sessionRes = await pool.query('SELECT * FROM sessions WHERE session_id = $1', [
+      decodedQr.sessionId,
+    ]);
+    const session = sessionRes.rows[0];
+    if (!session || !session.is_active) {
+      return res.status(400).json({ error: 'This class session has ended.' });
+    }
+
+    if (session.room_lat && session.room_lng && latitude && longitude) {
+      const dist = getDistanceMeters(session.room_lat, session.room_lng, latitude, longitude);
+      if (dist > (session.radius_meters || 50)) {
+        return res.status(403).json({ error: `Outside classroom range (${Math.round(dist)}m away).` });
+      }
+    }
+
+    await pool.query(
+      `INSERT INTO attendance_logs (session_id, student_id, student_lat, student_lng)
+       VALUES ($1, $2, $3, $4)`,
+      [session.session_id, req.user.id, latitude || null, longitude || null]
+    );
+    res.json({ message: `Attendance recorded for ${req.user.name}!` });
+  } catch (err) {
+    if (err.name === 'TokenExpiredError') {
+      return res.status(400).json({ error: 'QR code expired. Scan the refreshed code.' });
+    }
+    if (err.code === '23505') {
+      return res.status(409).json({ error: 'You have already marked attendance for this session.' });
+    }
+    res.status(400).json({ error: 'Invalid QR code.' });
+  }
+});
+
+// 5. Teacher: Live Attendance Roster for Current Session
+app.get('/api/session-logs', authenticateRole('teacher'), async (req, res) => {
+  try {
+    const logs = await pool.query(
+      `SELECT u.full_name, u.roll_number, u.email, a.scanned_at
+       FROM attendance_logs a
+       JOIN users u ON a.student_id = u.user_id
+       JOIN sessions s ON a.session_id = s.session_id
+       WHERE s.teacher_id = $1 AND s.is_active = TRUE
+       ORDER BY a.scanned_at DESC`,
+      [req.user.id]
+    );
+    res.json(logs.rows);
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 6. Student: Attendance Percentage & Subject Breakdown
+app.get('/api/student/dashboard', authenticateRole('student'), async (req, res) => {
+  try {
+    const subjectStats = await pool.query(
+      `SELECT 
+         COALESCE(s.subject_name, s.title, 'General Lecture') AS subject_name,
+         COUNT(DISTINCT s.session_id)::int AS total_classes,
+         COUNT(DISTINCT a.session_id)::int AS attended_classes
+       FROM sessions s
+       LEFT JOIN attendance_logs a 
+         ON s.session_id = a.session_id AND a.student_id = $1
+       GROUP BY COALESCE(s.subject_name, s.title, 'General Lecture')
+       ORDER BY subject_name ASC`,
+      [req.user.id]
+    );
+
+    const historyRes = await pool.query(
+      `SELECT COALESCE(s.subject_name, s.title, 'General Lecture') AS subject_name, a.scanned_at
+       FROM attendance_logs a
+       JOIN sessions s ON a.session_id = s.session_id
+       WHERE a.student_id = $1
+       ORDER BY a.scanned_at DESC
+       LIMIT 15`,
+      [req.user.id]
+    );
+
+    const subjects = subjectStats.rows.map((row) => {
+      const pct = row.total_classes > 0 ? Math.round((row.attended_classes / row.total_classes) * 100) : 0;
+      return { ...row, percentage: pct };
+    });
+
+    const totalClasses = subjects.reduce((sum, s) => sum + s.total_classes, 0);
+    const attendedClasses = subjects.reduce((sum, s) => sum + s.attended_classes, 0);
+    const overallPercentage =
+      totalClasses > 0 ? Number(((attendedClasses / totalClasses) * 100).toFixed(1)) : 0;
+
+    res.json({
+      overallPercentage,
+      attendedClasses,
+      totalClasses,
+      remainingClasses: Math.max(totalClasses - attendedClasses, 0),
+      subjects,
+      recentHistory: historyRes.rows,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+const PORT = process.env.PORT || 5000;
+app.listen(PORT, () => console.log(`Backend running on http://localhost:${PORT}`));
