@@ -1,110 +1,134 @@
-import { useState, useEffect } from 'react';
+import { useEffect, useState, useCallback } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 
 export default function AdminQRDisplay({ token, apiBase = '' }) {
   const [qrToken, setQrToken] = useState('');
-  const [subject, setSubject] = useState('');
-  const [logs, setLogs] = useState([]);
+  const [secondsLeft, setSecondsLeft] = useState(30);
+  const [attendees, setAttendees] = useState([]);
   const [error, setError] = useState('');
 
-  // Fetch a fresh rotating QR token every 10 seconds
-  useEffect(() => {
-    let active = true;
-
-    const fetchQr = async () => {
-      try {
-        const res = await fetch(`${apiBase}/api/qr-token`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Failed to generate QR');
-        if (active) {
-          setQrToken(data.token);
-          setSubject(data.subject || 'Lecture Session');
-          setError('');
-        }
-      } catch (err) {
-        if (active) setError(err.message);
-      }
-    };
-
-    fetchQr();
-    const interval = setInterval(fetchQr, 10000);
-    return () => {
-      active = false;
-      clearInterval(interval);
-    };
+  const fetchQrToken = useCallback(async () => {
+    try {
+      const res = await fetch(`${apiBase}/api/qr-token`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Failed to generate QR code');
+      setQrToken(data.token);
+      setSecondsLeft(30);
+      setError('');
+    } catch (err) {
+      setError(err.message);
+    }
   }, [token, apiBase]);
 
-  // Poll live attendance roster every 5 seconds
-  useEffect(() => {
-    let active = true;
-
-    const fetchLogs = async () => {
-      try {
-        const res = await fetch(`${apiBase}/api/session-logs`, {
-          headers: { Authorization: `Bearer ${token}` },
-        });
+  const fetchAttendees = useCallback(async () => {
+    try {
+      const res = await fetch(`${apiBase}/api/session-logs`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.ok) {
         const data = await res.json();
-        if (res.ok && active) setLogs(data);
-      } catch {
-        // Ignore transient polling errors
+        setAttendees(data);
       }
-    };
-
-    fetchLogs();
-    const logInterval = setInterval(fetchLogs, 5000);
-    return () => {
-      active = false;
-      clearInterval(logInterval);
-    };
+    } catch {
+      // Ignore transient network errors during live polling
+    }
   }, [token, apiBase]);
+
+  useEffect(() => {
+    fetchQrToken();
+    fetchAttendees();
+
+    const qrInterval = setInterval(fetchQrToken, 30000);
+    const logsInterval = setInterval(fetchAttendees, 4000);
+    const countdownInterval = setInterval(() => {
+      setSecondsLeft((prev) => (prev > 1 ? prev - 1 : 30));
+    }, 1000);
+
+    return () => {
+      clearInterval(qrInterval);
+      clearInterval(logsInterval);
+      clearInterval(countdownInterval);
+    };
+  }, [fetchQrToken, fetchAttendees]);
 
   return (
-    <div style={{ textAlign: 'center', padding: '1rem', border: '1px solid #e5e7eb', borderRadius: 12 }}>
-      <h2 style={{ marginBottom: 4 }}>Scan to Mark Attendance</h2>
-      <p style={{ color: '#4b5563', fontSize: '0.9rem', marginBottom: '1.25rem' }}>
-        {subject} — Code automatically refreshes every 10s to prevent proxy check-ins
+    <div style={{ textAlign: 'center', padding: '1.25rem' }}>
+      <h2 style={{ marginBottom: 6 }}>Scan to Mark Attendance</h2>
+      <p style={{ color: '#4b5563', fontSize: '0.95rem', marginBottom: 18 }}>
+        Code automatically refreshes every 30s to prevent proxy check-ins
       </p>
 
       {error && (
-        <div style={{ background: '#fee2e2', color: '#b91c1c', padding: 10, borderRadius: 6, marginBottom: 12 }}>
+        <div
+          style={{
+            background: '#fee2e2',
+            color: '#991b1b',
+            padding: '10px 14px',
+            borderRadius: 8,
+            marginBottom: 16,
+          }}
+        >
           {error}
         </div>
       )}
 
-      <div style={{ display: 'inline-block', padding: 16, background: '#fff', borderRadius: 8, boxShadow: '0 2px 8px rgba(0,0,0,0.08)' }}>
-        {qrToken ? <QRCodeSVG value={qrToken} size={240} level="M" /> : <p>Generating QR code...</p>}
-      </div>
+      {qrToken ? (
+        <div
+          style={{
+            display: 'inline-block',
+            padding: 20,
+            background: '#ffffff',
+            borderRadius: 16,
+            boxShadow: '0 4px 20px rgba(0,0,0,0.08)',
+            marginBottom: 12,
+          }}
+        >
+          <QRCodeSVG value={qrToken} size={230} level="M" />
+          <div style={{ marginTop: 10, fontSize: '0.85rem', color: '#2563eb', fontWeight: 600 }}>
+            Refreshing in {secondsLeft}s
+          </div>
+        </div>
+      ) : (
+        <p style={{ color: '#6b7280', margin: '2rem 0' }}>Generating QR code...</p>
+      )}
 
-      {/* Live Attendance Table */}
-      <div style={{ marginTop: '2rem', textAlign: 'left' }}>
-        <h3 style={{ fontSize: '1rem', marginBottom: 8 }}>
-          Live Checked-In Students ({logs.length})
+      <div style={{ marginTop: 24, textAlign: 'left', maxWidth: 420, marginInline: 'auto' }}>
+        <h3 style={{ fontSize: '1rem', marginBottom: 10 }}>
+          Live Checked-In Students ({attendees.length})
         </h3>
-        {logs.length === 0 ? (
+        {attendees.length === 0 ? (
           <p style={{ color: '#6b7280', fontSize: '0.9rem' }}>No students scanned yet.</p>
         ) : (
-          <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
-            <thead>
-              <tr style={{ borderBottom: '2px solid #e5e7eb', textAlign: 'left' }}>
-                <th style={{ padding: '8px 4px' }}>Name</th>
-                <th style={{ padding: '8px 4px' }}>Roll No</th>
-                <th style={{ padding: '8px 4px' }}>Time</th>
-              </tr>
-            </thead>
-            <tbody>
-              {logs.map((row, idx) => (
-                <tr key={idx} style={{ borderBottom: '1px solid #f3f4f6' }}>
-                  <td style={{ padding: '8px 4px' }}>{row.full_name}</td>
-                  <td style={{ padding: '8px 4px' }}>{row.roll_number || '—'}</td>
-                  <td style={{ padding: '8px 4px' }}>
-                    {new Date(row.scanned_at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })}
-                  </td>
-                </tr>
-              ))}
-            </tbody>
-          </table>
+          <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
+            {attendees.map((s, idx) => (
+              <li
+                key={idx}
+                style={{
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  padding: '10px 12px',
+                  background: '#f9fafb',
+                  border: '1px solid #e5e7eb',
+                  borderRadius: 8,
+                  marginBottom: 8,
+                  fontSize: '0.9rem',
+                }}
+              >
+                <span>
+                  <strong>{s.full_name}</strong>
+                  {s.roll_number ? ` (${s.roll_number})` : ''}
+                </span>
+                <span style={{ color: '#16a34a', fontWeight: 500 }}>
+                  {new Date(s.scanned_at).toLocaleTimeString([], {
+                    hour: '2-digit',
+                    minute: '2-digit',
+                  })}
+                </span>
+              </li>
+            ))}
+          </ul>
         )}
       </div>
     </div>

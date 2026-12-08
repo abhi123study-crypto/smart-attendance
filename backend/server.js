@@ -42,7 +42,6 @@ async function ensureSchema() {
       ALTER TABLE sessions ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
     `);
 
-    // Drop NOT NULL on any legacy optional columns on sessions (except primary key session_id)
     const legacyCols = await pool.query(`
       SELECT column_name
       FROM information_schema.columns
@@ -158,7 +157,7 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-// 3. Teacher: Generate Rotating QR Token (15s expiry, populates qr_secret, title & subject_name)
+// 3. Teacher: Generate Rotating QR Token (35s expiry for 30s refresh cycle)
 app.get('/api/qr-token', authenticateRole('teacher'), async (req, res) => {
   try {
     let sessionRes = await pool.query(
@@ -179,7 +178,7 @@ app.get('/api/qr-token', authenticateRole('teacher'), async (req, res) => {
     const qrToken = jwt.sign(
       { sessionId: session.session_id, teacherId: req.user.id },
       JWT_SECRET,
-      { expiresIn: '15s' }
+      { expiresIn: '35s' }
     );
     res.json({
       token: qrToken,
