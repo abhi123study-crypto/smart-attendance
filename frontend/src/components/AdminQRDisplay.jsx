@@ -2,7 +2,12 @@ import { useEffect, useState, useCallback } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
 
 export default function AdminQRDisplay({ token, apiBase = '' }) {
+  // 'roster' = Page 1 (Total students list + Roll No + Generate QR button)
+  // 'session' = Page 2 (Live 30s QR Code + Present & Absent student lists)
+  const [page, setPage] = useState('roster');
+
   const [classNameInput, setClassNameInput] = useState('');
+  const [searchQuery, setSearchQuery] = useState('');
   const [activeSubject, setActiveSubject] = useState('');
   const [qrToken, setQrToken] = useState('');
   const [secondsLeft, setSecondsLeft] = useState(30);
@@ -15,9 +20,10 @@ export default function AdminQRDisplay({ token, apiBase = '' }) {
     presentStudents: [],
     remainingStudents: [],
   });
-  const [rosterTab, setRosterTab] = useState('present'); // 'present' | 'remaining'
+  const [rosterTab, setRosterTab] = useState('present'); // 'present' | 'absent'
   const [error, setError] = useState('');
 
+  // Fetch full student list + live present/absent counts
   const fetchStats = useCallback(async () => {
     try {
       const res = await fetch(`${apiBase}/api/session-logs`, {
@@ -40,13 +46,14 @@ export default function AdminQRDisplay({ token, apiBase = '' }) {
     }
   }, [token, apiBase]);
 
+  // Refresh 30-second QR token if a session is active
   const refreshQrToken = useCallback(async () => {
     try {
       const res = await fetch(`${apiBase}/api/qr-token`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Failed to refresh QR code');
+      if (!res.ok) throw new Error(data.error || 'Failed to fetch QR code');
       if (data.active && data.token) {
         setQrToken(data.token);
         setActiveSubject(data.subject || '');
@@ -70,7 +77,7 @@ export default function AdminQRDisplay({ token, apiBase = '' }) {
   }, [fetchStats, refreshQrToken]);
 
   useEffect(() => {
-    if (!qrToken) return;
+    if (!qrToken || page !== 'session') return;
 
     const qrInterval = setInterval(refreshQrToken, 30000);
     const countdownInterval = setInterval(() => {
@@ -81,15 +88,34 @@ export default function AdminQRDisplay({ token, apiBase = '' }) {
       clearInterval(qrInterval);
       clearInterval(countdownInterval);
     };
-  }, [qrToken, refreshQrToken]);
+  }, [qrToken, page, refreshQrToken]);
 
-  const handleStartClass = async (e) => {
+  // Combine present + absent students to build the complete registered class directory
+  const allRegisteredStudents = [
+    ...stats.presentStudents.map((s) => ({ ...s, isPresent: true })),
+    ...stats.remainingStudents.map((s) => ({ ...s, isPresent: false })),
+  ].sort((a, b) => {
+    const rollA = (a.roll_number || '').toLowerCase();
+    const rollB = (b.roll_number || '').toLowerCase();
+    if (rollA && rollB) return rollA.localeCompare(rollB, undefined, { numeric: true });
+    if (rollA) return -1;
+    if (rollB) return 1;
+    return (a.full_name || '').localeCompare(b.full_name || '');
+  });
+
+  const filteredStudents = allRegisteredStudents.filter((s) => {
+    const q = searchQuery.trim().toLowerCase();
+    if (!q) return true;
+    return (
+      (s.full_name || '').toLowerCase().includes(q) ||
+      (s.roll_number || '').toLowerCase().includes(q)
+    );
+  });
+
+  // Start a named class session & navigate to Page 2 (QR + Present/Absent)
+  const handleGenerateQrPage = async (e) => {
     e.preventDefault();
-    const trimmed = classNameInput.trim();
-    if (!trimmed) {
-      setError('Please enter a class or subject name first.');
-      return;
-    }
+    const subjectName = classNameInput.trim() || activeSubject || 'General Lecture';
     setIsStarting(true);
     setError('');
     try {
@@ -99,15 +125,17 @@ export default function AdminQRDisplay({ token, apiBase = '' }) {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ subject: trimmed }),
+        body: JSON.stringify({ subject: subjectName }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not start class');
+      if (!res.ok) throw new Error(data.error || 'Could not start class session');
+
       setQrToken(data.token);
       setActiveSubject(data.subject);
       setSecondsLeft(30);
       setRosterTab('present');
       await fetchStats();
+      setPage('session'); // Switch to Page 2
     } catch (err) {
       setError(err.message);
     } finally {
@@ -115,6 +143,7 @@ export default function AdminQRDisplay({ token, apiBase = '' }) {
     }
   };
 
+  // End active session and return to Page 1
   const handleEndClass = async () => {
     try {
       await fetch(`${apiBase}/api/sessions/end`, {
@@ -125,6 +154,7 @@ export default function AdminQRDisplay({ token, apiBase = '' }) {
       setActiveSubject('');
       setClassNameInput('');
       await fetchStats();
+      setPage('roster'); // Return to Page 1
     } catch (err) {
       setError(err.message);
     }
@@ -134,7 +164,7 @@ export default function AdminQRDisplay({ token, apiBase = '' }) {
     stats.totalStudents > 0 ? Math.round((stats.presentCount / stats.totalStudents) * 100) : 0;
 
   return (
-    <div style={{ maxWidth: 520, margin: '0 auto', padding: '1rem' }}>
+    <div style={{ maxWidth: 560, margin: '0 auto', padding: '1rem' }}>
       {error && (
         <div
           style={{
@@ -151,166 +181,232 @@ export default function AdminQRDisplay({ token, apiBase = '' }) {
         </div>
       )}
 
-      {/* Top Interactive Summary Cards */}
-      <div
-        style={{
-          display: 'grid',
-          gridTemplateColumns: 'repeat(3, 1fr)',
-          gap: 10,
-          marginBottom: 18,
-        }}
-      >
-        <div
-          style={{
-            background: '#eff6ff',
-            border: '1px solid #bfdbfe',
-            borderRadius: 12,
-            padding: '14px 10px',
-            textAlign: 'center',
-          }}
-        >
-          <div style={{ fontSize: '0.78rem', color: '#1d4ed8', fontWeight: 600 }}>
-            TOTAL STUDENTS
-          </div>
-          <div style={{ fontSize: '1.6rem', fontWeight: 700, color: '#1e3a8a', marginTop: 4 }}>
-            {stats.totalStudents}
-          </div>
-          <div style={{ fontSize: '0.72rem', color: '#3b82f6' }}>Registered</div>
-        </div>
+      {/* =====================================================================
+          PAGE 1: CLASS STUDENTS DIRECTORY & GENERATE QR LAUNCHER
+         ===================================================================== */}
+      {page === 'roster' && (
+        <div>
+          {/* Top Summary Banner */}
+          <div
+            style={{
+              background: 'linear-gradient(135deg, #1d4ed8, #2563eb)',
+              color: '#ffffff',
+              borderRadius: 16,
+              padding: '1.25rem',
+              marginBottom: 18,
+              display: 'flex',
+              justifyContent: 'space-between',
+              alignItems: 'center',
+              boxShadow: '0 6px 18px rgba(37, 99, 235, 0.22)',
+            }}
+          >
+            <div>
+              <div style={{ fontSize: '0.8rem', opacity: 0.9, fontWeight: 600 }}>
+                REGISTERED CLASS STRENGTH
+              </div>
+              <div style={{ fontSize: '2rem', fontWeight: 800, lineHeight: 1.1, marginTop: 4 }}>
+                {stats.totalStudents}{' '}
+                <span style={{ fontSize: '1rem', fontWeight: 500 }}>Students</span>
+              </div>
+            </div>
 
-        <div
-          style={{
-            background: '#f0fdf4',
-            border: '1px solid #bbf7d0',
-            borderRadius: 12,
-            padding: '14px 10px',
-            textAlign: 'center',
-          }}
-        >
-          <div style={{ fontSize: '0.78rem', color: '#15803d', fontWeight: 600 }}>PRESENT</div>
-          <div style={{ fontSize: '1.6rem', fontWeight: 700, color: '#14532d', marginTop: 4 }}>
-            {stats.presentCount}
+            {qrToken && (
+              <button
+                type="button"
+                onClick={() => setPage('session')}
+                style={{
+                  background: '#ffffff',
+                  color: '#1d4ed8',
+                  border: 'none',
+                  borderRadius: 10,
+                  padding: '10px 14px',
+                  fontWeight: 700,
+                  fontSize: '0.85rem',
+                  cursor: 'pointer',
+                }}
+              >
+                Resume Active QR →
+              </button>
+            )}
           </div>
-          <div style={{ fontSize: '0.72rem', color: '#16a34a' }}>{progressPct}% Marked</div>
-        </div>
 
-        <div
-          style={{
-            background: '#fffbeb',
-            border: '1px solid #fde68a',
-            borderRadius: 12,
-            padding: '14px 10px',
-            textAlign: 'center',
-          }}
-        >
-          <div style={{ fontSize: '0.78rem', color: '#b45309', fontWeight: 600 }}>LEFT</div>
-          <div style={{ fontSize: '1.6rem', fontWeight: 700, color: '#78350f', marginTop: 4 }}>
-            {stats.remainingCount}
+          {/* Generate QR Action Card */}
+          <div
+            style={{
+              background: '#ffffff',
+              border: '1px solid #e5e7eb',
+              borderRadius: 16,
+              padding: '1.25rem',
+              marginBottom: 18,
+              boxShadow: '0 4px 14px rgba(0,0,0,0.04)',
+            }}
+          >
+            <h3 style={{ margin: '0 0 6px', fontSize: '1.05rem', color: '#111827' }}>
+              Start Attendance Session
+            </h3>
+            <p style={{ margin: '0 0 12px', fontSize: '0.86rem', color: '#4b5563' }}>
+              Enter the class or subject name and click below to open the live QR scanner page.
+            </p>
+            <form onSubmit={handleGenerateQrPage} style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
+              <input
+                type="text"
+                placeholder="Class Name (e.g., Data Structures, CS-301)"
+                value={classNameInput}
+                onChange={(e) => setClassNameInput(e.target.value)}
+                required
+                style={{
+                  flex: '1 1 220px',
+                  padding: '11px 14px',
+                  borderRadius: 10,
+                  border: '1px solid #d1d5db',
+                  fontSize: '0.92rem',
+                }}
+              />
+              <button
+                type="submit"
+                disabled={isStarting}
+                style={{
+                  flex: '1 1 160px',
+                  padding: '11px 16px',
+                  borderRadius: 10,
+                  border: 'none',
+                  background: '#16a34a',
+                  color: '#ffffff',
+                  fontWeight: 700,
+                  fontSize: '0.92rem',
+                  cursor: 'pointer',
+                }}
+              >
+                {isStarting ? 'Opening...' : 'Generate QR Code →'}
+              </button>
+            </form>
           </div>
-          <div style={{ fontSize: '0.72rem', color: '#d97706' }}>Remaining</div>
-        </div>
-      </div>
 
-      {/* Either Class Setup Card OR Active QR Display */}
-      {!qrToken ? (
-        <div
-          style={{
-            background: '#ffffff',
-            border: '1px solid #e5e7eb',
-            borderRadius: 16,
-            padding: '1.5rem',
-            boxShadow: '0 4px 16px rgba(0,0,0,0.05)',
-            textAlign: 'center',
-          }}
-        >
-          <h2 style={{ marginBottom: 6, fontSize: '1.25rem' }}>Start a Class Session</h2>
-          <p style={{ color: '#4b5563', fontSize: '0.9rem', marginBottom: 18 }}>
-            There are currently <strong>{stats.totalStudents}</strong> registered students in the
-            class. Name your class below to generate its live attendance QR code.
-          </p>
-
-          <form onSubmit={handleStartClass}>
-            <input
-              type="text"
-              placeholder="Enter class name (e.g., Data Structures, CS-301)"
-              value={classNameInput}
-              onChange={(e) => setClassNameInput(e.target.value)}
+          {/* Full Registered Student List (Name & Roll Number) */}
+          <div
+            style={{
+              background: '#ffffff',
+              border: '1px solid #e5e7eb',
+              borderRadius: 16,
+              padding: '1.25rem',
+              boxShadow: '0 4px 14px rgba(0,0,0,0.04)',
+            }}
+          >
+            <div
               style={{
-                width: '100%',
-                padding: '12px 14px',
-                borderRadius: 10,
-                border: '1px solid #d1d5db',
-                fontSize: '0.95rem',
+                display: 'flex',
+                justifyContent: 'space-between',
+                alignItems: 'center',
+                gap: 10,
                 marginBottom: 12,
-                boxSizing: 'border-box',
-              }}
-            />
-            <button
-              type="submit"
-              disabled={isStarting}
-              style={{
-                width: '100%',
-                padding: '12px 16px',
-                borderRadius: 10,
-                border: 'none',
-                background: '#2563eb',
-                color: '#ffffff',
-                fontWeight: 600,
-                fontSize: '1rem',
-                cursor: 'pointer',
+                flexWrap: 'wrap',
               }}
             >
-              {isStarting ? 'Creating Session...' : 'Generate Class QR Code'}
-            </button>
-          </form>
+              <h3 style={{ margin: 0, fontSize: '1.05rem', color: '#111827' }}>
+                Total Class Students ({stats.totalStudents})
+              </h3>
+              <input
+                type="text"
+                placeholder="Search name or roll no..."
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                style={{
+                  padding: '7px 12px',
+                  borderRadius: 8,
+                  border: '1px solid #d1d5db',
+                  fontSize: '0.85rem',
+                  width: 190,
+                }}
+              />
+            </div>
+
+            {filteredStudents.length === 0 ? (
+              <p style={{ color: '#6b7280', fontSize: '0.9rem', textAlign: 'center', padding: '1rem 0' }}>
+                {stats.totalStudents === 0
+                  ? 'No students registered yet.'
+                  : 'No matching student found.'}
+              </p>
+            ) : (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.9rem' }}>
+                  <thead>
+                    <tr style={{ background: '#f9fafb', borderBottom: '1px solid #e5e7eb' }}>
+                      <th style={{ textAlign: 'left', padding: '10px 12px', color: '#4b5563' }}>
+                        #
+                      </th>
+                      <th style={{ textAlign: 'left', padding: '10px 12px', color: '#4b5563' }}>
+                        Roll No
+                      </th>
+                      <th style={{ textAlign: 'left', padding: '10px 12px', color: '#4b5563' }}>
+                        Student Name
+                      </th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filteredStudents.map((student, idx) => (
+                      <tr
+                        key={student.user_id}
+                        style={{ borderBottom: '1px solid #f3f4f6' }}
+                      >
+                        <td style={{ padding: '10px 12px', color: '#6b7280' }}>{idx + 1}</td>
+                        <td style={{ padding: '10px 12px', fontWeight: 600, color: '#1d4ed8' }}>
+                          {student.roll_number || '—'}
+                        </td>
+                        <td style={{ padding: '10px 12px', fontWeight: 500, color: '#111827' }}>
+                          {student.full_name}
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            )}
+          </div>
         </div>
-      ) : (
-        <div
-          style={{
-            background: '#ffffff',
-            border: '1px solid #e5e7eb',
-            borderRadius: 16,
-            padding: '1.25rem',
-            boxShadow: '0 4px 20px rgba(0,0,0,0.06)',
-            textAlign: 'center',
-          }}
-        >
+      )}
+
+      {/* =====================================================================
+          PAGE 2: QR CODE GENERATOR + LIVE PRESENT & ABSENT STUDENTS
+         ===================================================================== */}
+      {page === 'session' && (
+        <div>
+          {/* Navigation Bar Back to Page 1 */}
           <div
             style={{
               display: 'flex',
               justifyContent: 'space-between',
               alignItems: 'center',
-              marginBottom: 12,
-              paddingBottom: 10,
-              borderBottom: '1px solid #f3f4f6',
+              marginBottom: 14,
             }}
           >
-            <div style={{ textAlign: 'left' }}>
-              <span
-                style={{
-                  fontSize: '0.72rem',
-                  fontWeight: 700,
-                  color: '#2563eb',
-                  textTransform: 'uppercase',
-                  letterSpacing: '0.04em',
-                }}
-              >
-                Active Class
-              </span>
-              <h2 style={{ margin: 0, fontSize: '1.2rem', color: '#111827' }}>{activeSubject}</h2>
-            </div>
+            <button
+              type="button"
+              onClick={() => setPage('roster')}
+              style={{
+                padding: '8px 12px',
+                borderRadius: 8,
+                border: '1px solid #d1d5db',
+                background: '#ffffff',
+                color: '#374151',
+                fontWeight: 600,
+                fontSize: '0.85rem',
+                cursor: 'pointer',
+              }}
+            >
+              ← Student List
+            </button>
 
             <button
               type="button"
               onClick={handleEndClass}
               style={{
-                padding: '7px 12px',
+                padding: '8px 12px',
                 borderRadius: 8,
                 border: '1px solid #fca5a5',
                 background: '#fef2f2',
                 color: '#b91c1c',
-                fontSize: '0.82rem',
                 fontWeight: 600,
+                fontSize: '0.85rem',
                 cursor: 'pointer',
               }}
             >
@@ -318,115 +414,233 @@ export default function AdminQRDisplay({ token, apiBase = '' }) {
             </button>
           </div>
 
-          <p style={{ color: '#4b5563', fontSize: '0.88rem', marginBottom: 14 }}>
-            Scan to mark attendance • Refreshes every 30s
-          </p>
-
+          {/* Summary Cards: Total / Present / Absent */}
           <div
             style={{
-              display: 'inline-block',
-              padding: 18,
-              background: '#ffffff',
-              borderRadius: 14,
-              border: '1px solid #e5e7eb',
+              display: 'grid',
+              gridTemplateColumns: 'repeat(3, 1fr)',
+              gap: 10,
+              marginBottom: 16,
             }}
           >
-            <QRCodeSVG value={qrToken} size={220} level="M" />
-            <div style={{ marginTop: 10, fontSize: '0.85rem', color: '#2563eb', fontWeight: 600 }}>
-              Refreshing in {secondsLeft}s
+            <div
+              style={{
+                background: '#eff6ff',
+                border: '1px solid #bfdbfe',
+                borderRadius: 12,
+                padding: '12px 8px',
+                textAlign: 'center',
+              }}
+            >
+              <div style={{ fontSize: '0.75rem', color: '#1d4ed8', fontWeight: 700 }}>TOTAL</div>
+              <div style={{ fontSize: '1.5rem', fontWeight: 800, color: '#1e3a8a' }}>
+                {stats.totalStudents}
+              </div>
+            </div>
+
+            <div
+              style={{
+                background: '#f0fdf4',
+                border: '1px solid #bbf7d0',
+                borderRadius: 12,
+                padding: '12px 8px',
+                textAlign: 'center',
+              }}
+            >
+              <div style={{ fontSize: '0.75rem', color: '#15803d', fontWeight: 700 }}>PRESENT</div>
+              <div style={{ fontSize: '1.5rem', fontWeight: 800, color: '#14532d' }}>
+                {stats.presentCount}
+              </div>
+            </div>
+
+            <div
+              style={{
+                background: '#fef2f2',
+                border: '1px solid #fecaca',
+                borderRadius: 12,
+                padding: '12px 8px',
+                textAlign: 'center',
+              }}
+            >
+              <div style={{ fontSize: '0.75rem', color: '#b91c1c', fontWeight: 700 }}>ABSENT</div>
+              <div style={{ fontSize: '1.5rem', fontWeight: 800, color: '#7f1d1d' }}>
+                {stats.remainingCount}
+              </div>
             </div>
           </div>
 
-          {/* Live Progress Bar */}
-          <div style={{ marginTop: 16 }}>
-            <div
+          {/* Live 30s Rotating QR Card */}
+          <div
+            style={{
+              background: '#ffffff',
+              border: '1px solid #e5e7eb',
+              borderRadius: 16,
+              padding: '1.25rem',
+              boxShadow: '0 4px 20px rgba(0,0,0,0.06)',
+              textAlign: 'center',
+            }}
+          >
+            <span
               style={{
-                display: 'flex',
-                justifyContent: 'space-between',
-                fontSize: '0.8rem',
-                color: '#4b5563',
-                marginBottom: 4,
+                fontSize: '0.75rem',
+                fontWeight: 700,
+                color: '#2563eb',
+                textTransform: 'uppercase',
+                letterSpacing: '0.05em',
               }}
             >
-              <span>Attendance Progress</span>
-              <span>
-                {stats.presentCount} / {stats.totalStudents} students ({progressPct}%)
-              </span>
-            </div>
-            <div
-              style={{
-                height: 8,
-                background: '#e5e7eb',
-                borderRadius: 999,
-                overflow: 'hidden',
-              }}
-            >
+              Active Class
+            </span>
+            <h2 style={{ margin: '4px 0 6px', fontSize: '1.25rem', color: '#111827' }}>
+              {activeSubject || 'Class Session'}
+            </h2>
+            <p style={{ color: '#4b5563', fontSize: '0.86rem', marginBottom: 14 }}>
+              Scan to mark attendance • Refreshes every 30s
+            </p>
+
+            {qrToken ? (
               <div
                 style={{
-                  width: `${progressPct}%`,
-                  height: '100%',
-                  background: '#16a34a',
-                  transition: 'width 0.3s ease',
-                }}
-              />
-            </div>
-          </div>
-
-          {/* Interactive Present vs. Left Student Roster Tabs */}
-          <div style={{ marginTop: 20, textAlign: 'left' }}>
-            <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
-              <button
-                type="button"
-                onClick={() => setRosterTab('present')}
-                style={{
-                  flex: 1,
-                  padding: '8px 10px',
-                  borderRadius: 8,
-                  border: rosterTab === 'present' ? '1px solid #16a34a' : '1px solid #e5e7eb',
-                  background: rosterTab === 'present' ? '#dcfce7' : '#f9fafb',
-                  color: rosterTab === 'present' ? '#166534' : '#4b5563',
-                  fontWeight: 600,
-                  fontSize: '0.85rem',
-                  cursor: 'pointer',
+                  display: 'inline-block',
+                  padding: 18,
+                  background: '#ffffff',
+                  borderRadius: 14,
+                  border: '1px solid #e5e7eb',
                 }}
               >
-                Present ({stats.presentCount})
-              </button>
-              <button
-                type="button"
-                onClick={() => setRosterTab('remaining')}
+                <QRCodeSVG value={qrToken} size={220} level="M" />
+                <div style={{ marginTop: 10, fontSize: '0.85rem', color: '#2563eb', fontWeight: 600 }}>
+                  Refreshing in {secondsLeft}s
+                </div>
+              </div>
+            ) : (
+              <p style={{ color: '#6b7280', padding: '2rem 0' }}>Generating QR code...</p>
+            )}
+
+            {/* Attendance Progress Bar */}
+            <div style={{ marginTop: 16 }}>
+              <div
                 style={{
-                  flex: 1,
-                  padding: '8px 10px',
-                  borderRadius: 8,
-                  border: rosterTab === 'remaining' ? '1px solid #d97706' : '1px solid #e5e7eb',
-                  background: rosterTab === 'remaining' ? '#fef3c7' : '#f9fafb',
-                  color: rosterTab === 'remaining' ? '#92400e' : '#4b5563',
-                  fontWeight: 600,
-                  fontSize: '0.85rem',
-                  cursor: 'pointer',
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  fontSize: '0.8rem',
+                  color: '#4b5563',
+                  marginBottom: 4,
                 }}
               >
-                Left ({stats.remainingCount})
-              </button>
+                <span>Class Attendance</span>
+                <span>
+                  {stats.presentCount} / {stats.totalStudents} ({progressPct}%)
+                </span>
+              </div>
+              <div
+                style={{
+                  height: 8,
+                  background: '#e5e7eb',
+                  borderRadius: 999,
+                  overflow: 'hidden',
+                }}
+              >
+                <div
+                  style={{
+                    width: `${progressPct}%`,
+                    height: '100%',
+                    background: '#16a34a',
+                    transition: 'width 0.3s ease',
+                  }}
+                />
+              </div>
             </div>
 
-            {rosterTab === 'present' ? (
-              stats.presentStudents.length === 0 ? (
-                <p style={{ color: '#6b7280', fontSize: '0.88rem', textAlign: 'center', padding: 12 }}>
-                  No students have scanned yet.
+            {/* Present vs. Absent Student Lists */}
+            <div style={{ marginTop: 20, textAlign: 'left' }}>
+              <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
+                <button
+                  type="button"
+                  onClick={() => setRosterTab('present')}
+                  style={{
+                    flex: 1,
+                    padding: '9px 10px',
+                    borderRadius: 8,
+                    border: rosterTab === 'present' ? '1px solid #16a34a' : '1px solid #e5e7eb',
+                    background: rosterTab === 'present' ? '#dcfce7' : '#f9fafb',
+                    color: rosterTab === 'present' ? '#166534' : '#4b5563',
+                    fontWeight: 700,
+                    fontSize: '0.86rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Present Students ({stats.presentCount})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setRosterTab('absent')}
+                  style={{
+                    flex: 1,
+                    padding: '9px 10px',
+                    borderRadius: 8,
+                    border: rosterTab === 'absent' ? '1px solid #dc2626' : '1px solid #e5e7eb',
+                    background: rosterTab === 'absent' ? '#fee2e2' : '#f9fafb',
+                    color: rosterTab === 'absent' ? '#991b1b' : '#4b5563',
+                    fontWeight: 700,
+                    fontSize: '0.86rem',
+                    cursor: 'pointer',
+                  }}
+                >
+                  Absent Students ({stats.remainingCount})
+                </button>
+              </div>
+
+              {rosterTab === 'present' ? (
+                stats.presentStudents.length === 0 ? (
+                  <p style={{ color: '#6b7280', fontSize: '0.88rem', textAlign: 'center', padding: 12 }}>
+                    No students have scanned yet.
+                  </p>
+                ) : (
+                  <ul style={{ listStyle: 'none', padding: 0, margin: 0, maxHeight: 240, overflowY: 'auto' }}>
+                    {stats.presentStudents.map((s) => (
+                      <li
+                        key={s.user_id}
+                        style={{
+                          display: 'flex',
+                          justifyContent: 'space-between',
+                          padding: '9px 12px',
+                          background: '#f0fdf4',
+                          border: '1px solid #bbf7d0',
+                          borderRadius: 8,
+                          marginBottom: 6,
+                          fontSize: '0.88rem',
+                        }}
+                      >
+                        <span>
+                          <strong>{s.full_name}</strong>
+                          {s.roll_number ? ` • Roll: ${s.roll_number}` : ''}
+                        </span>
+                        <span style={{ color: '#16a34a', fontWeight: 600 }}>
+                          {new Date(s.scanned_at).toLocaleTimeString([], {
+                            hour: '2-digit',
+                            minute: '2-digit',
+                          })}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )
+              ) : stats.remainingStudents.length === 0 ? (
+                <p style={{ color: '#16a34a', fontSize: '0.88rem', textAlign: 'center', padding: 12 }}>
+                  All registered students are present!
                 </p>
               ) : (
-                <ul style={{ listStyle: 'none', padding: 0, margin: 0, maxHeight: 220, overflowY: 'auto' }}>
-                  {stats.presentStudents.map((s) => (
+                <ul style={{ listStyle: 'none', padding: 0, margin: 0, maxHeight: 240, overflowY: 'auto' }}>
+                  {stats.remainingStudents.map((s) => (
                     <li
                       key={s.user_id}
                       style={{
                         display: 'flex',
                         justifyContent: 'space-between',
                         padding: '9px 12px',
-                        background: '#f0fdf4',
-                        border: '1px solid #bbf7d0',
+                        background: '#fef2f2',
+                        border: '1px solid #fecaca',
                         borderRadius: 8,
                         marginBottom: 6,
                         fontSize: '0.88rem',
@@ -434,47 +648,14 @@ export default function AdminQRDisplay({ token, apiBase = '' }) {
                     >
                       <span>
                         <strong>{s.full_name}</strong>
-                        {s.roll_number ? ` (${s.roll_number})` : ''}
+                        {s.roll_number ? ` • Roll: ${s.roll_number}` : ''}
                       </span>
-                      <span style={{ color: '#16a34a', fontWeight: 600 }}>
-                        {new Date(s.scanned_at).toLocaleTimeString([], {
-                          hour: '2-digit',
-                          minute: '2-digit',
-                        })}
-                      </span>
+                      <span style={{ color: '#dc2626', fontWeight: 600 }}>Absent</span>
                     </li>
                   ))}
                 </ul>
-              )
-            ) : stats.remainingStudents.length === 0 ? (
-              <p style={{ color: '#16a34a', fontSize: '0.88rem', textAlign: 'center', padding: 12 }}>
-                All registered students are present!
-              </p>
-            ) : (
-              <ul style={{ listStyle: 'none', padding: 0, margin: 0, maxHeight: 220, overflowY: 'auto' }}>
-                {stats.remainingStudents.map((s) => (
-                  <li
-                    key={s.user_id}
-                    style={{
-                      display: 'flex',
-                      justifyContent: 'space-between',
-                      padding: '9px 12px',
-                      background: '#fffbeb',
-                      border: '1px solid #fde68a',
-                      borderRadius: 8,
-                      marginBottom: 6,
-                      fontSize: '0.88rem',
-                    }}
-                  >
-                    <span>
-                      <strong>{s.full_name}</strong>
-                      {s.roll_number ? ` (${s.roll_number})` : ''}
-                    </span>
-                    <span style={{ color: '#d97706', fontWeight: 500 }}>Pending</span>
-                  </li>
-                ))}
-              </ul>
-            )}
+              )}
+            </div>
           </div>
         </div>
       )}
