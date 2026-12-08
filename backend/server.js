@@ -24,7 +24,7 @@ const pool = new Pool(
 
 const JWT_SECRET = process.env.JWT_SECRET || 'smart_attendance_secret_2026';
 
-// Automatically align schema & defaults on startup so legacy NOT NULL columns never fail
+// Automatically align schema & defaults on startup
 async function ensureSchema() {
   try {
     await pool.query(`
@@ -61,7 +61,6 @@ async function ensureSchema() {
 }
 ensureSchema();
 
-// Haversine distance in meters
 function getDistanceMeters(lat1, lon1, lat2, lon2) {
   const R = 6371e3;
   const toRad = (deg) => (deg * Math.PI) / 180;
@@ -73,7 +72,6 @@ function getDistanceMeters(lat1, lon1, lat2, lon2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-// Role-based JWT Auth Middleware
 function authenticateRole(requiredRole) {
   return (req, res, next) => {
     const authHeader = req.headers.authorization;
@@ -157,7 +155,52 @@ app.post('/api/auth/login', async (req, res) => {
   }
 });
 
-// 3. Teacher: Generate Rotating QR Token (35s expiry for 30s refresh cycle)
+// 3A. Teacher: Start a New Named Class Session
+app.post('/api/sessions/start', authenticateRole('teacher'), async (req, res) => {
+  const className = (req.body.subject || '').trim() || 'General Lecture';
+  try {
+    // End any previous active sessions for this teacher
+    await pool.query('UPDATE sessions SET is_active = FALSE WHERE teacher_id = $1 AND is_active = TRUE', [
+      req.user.id,
+    ]);
+
+    const secret = crypto.randomBytes(24).toString('hex');
+    const sessionRes = await pool.query(
+      `INSERT INTO sessions (teacher_id, title, subject_name, qr_secret, is_active)
+       VALUES ($1, $2, $2, $3, TRUE)
+       RETURNING *`,
+      [req.user.id, className, secret]
+    );
+    const session = sessionRes.rows[0];
+    const qrToken = jwt.sign(
+      { sessionId: session.session_id, teacherId: req.user.id },
+      JWT_SECRET,
+      { expiresIn: '35s' }
+    );
+
+    res.json({
+      token: qrToken,
+      sessionId: session.session_id,
+      subject: session.subject_name,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 3B. Teacher: End Active Class Session
+app.post('/api/sessions/end', authenticateRole('teacher'), async (req, res) => {
+  try {
+    await pool.query('UPDATE sessions SET is_active = FALSE WHERE teacher_id = $1 AND is_active = TRUE', [
+      req.user.id,
+    ]);
+    res.json({ message: 'Class session ended.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 3C. Teacher: Refresh Rotating QR Token (35s expiry for 30s refresh cycle)
 app.get('/api/qr-token', authenticateRole('teacher'), async (req, res) => {
   try {
     let sessionRes = await pool.query(
@@ -165,14 +208,7 @@ app.get('/api/qr-token', authenticateRole('teacher'), async (req, res) => {
       [req.user.id]
     );
     if (sessionRes.rows.length === 0) {
-      const subject = req.query.subject || 'Lecture Session';
-      const secret = crypto.randomBytes(24).toString('hex');
-      sessionRes = await pool.query(
-        `INSERT INTO sessions (teacher_id, title, subject_name, qr_secret, is_active)
-         VALUES ($1, $2, $2, $3, TRUE)
-         RETURNING *`,
-        [req.user.id, subject, secret]
-      );
+      return res.json({ active: false, token: null, subject: null });
     }
     const session = sessionRes.rows[0];
     const qrToken = jwt.sign(
@@ -181,6 +217,7 @@ app.get('/api/qr-token', authenticateRole('teacher'), async (req, res) => {
       { expiresIn: '35s' }
     );
     res.json({
+      active: true,
       token: qrToken,
       sessionId: session.session_id,
       subject: session.subject_name || session.title,
@@ -227,19 +264,53 @@ app.post('/api/mark-attendance', authenticateRole('student'), async (req, res) =
   }
 });
 
-// 5. Teacher: Live Attendance Roster for Current Session
+// 5. Teacher: Live Attendance Stats (Total Registered, Present, Remaining)
 app.get('/api/session-logs', authenticateRole('teacher'), async (req, res) => {
   try {
-    const logs = await pool.query(
-      `SELECT u.full_name, u.roll_number, u.email, a.scanned_at
-       FROM attendance_logs a
-       JOIN users u ON a.student_id = u.user_id
-       JOIN sessions s ON a.session_id = s.session_id
-       WHERE s.teacher_id = $1 AND s.is_active = TRUE
-       ORDER BY a.scanned_at DESC`,
+    // All registered students
+    const allStudentsRes = await pool.query(
+      `SELECT user_id, full_name, roll_number, email
+       FROM users
+       WHERE role = 'student'
+       ORDER BY roll_number ASC NULLS LAST, full_name ASC`
+    );
+
+    // Active session for this teacher
+    const sessionRes = await pool.query(
+      'SELECT * FROM sessions WHERE teacher_id = $1 AND is_active = TRUE ORDER BY created_at DESC LIMIT 1',
       [req.user.id]
     );
-    res.json(logs.rows);
+    const activeSession = sessionRes.rows[0] || null;
+
+    let presentStudents = [];
+    if (activeSession) {
+      const logs = await pool.query(
+        `SELECT u.user_id, u.full_name, u.roll_number, u.email, a.scanned_at
+         FROM attendance_logs a
+         JOIN users u ON a.student_id = u.user_id
+         WHERE a.session_id = $1
+         ORDER BY a.scanned_at DESC`,
+        [activeSession.session_id]
+      );
+      presentStudents = logs.rows;
+    }
+
+    const presentIds = new Set(presentStudents.map((s) => s.user_id));
+    const remainingStudents = allStudentsRes.rows.filter((s) => !presentIds.has(s.user_id));
+
+    res.json({
+      activeSession: activeSession
+        ? {
+            sessionId: activeSession.session_id,
+            subject: activeSession.subject_name || activeSession.title,
+          }
+        : null,
+      totalStudents: allStudentsRes.rows.length,
+      presentCount: presentStudents.length,
+      remainingCount: remainingStudents.length,
+      presentStudents,
+      remainingStudents,
+    });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
