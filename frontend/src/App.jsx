@@ -1,19 +1,29 @@
-import { useState } from 'react';
+import { useState, useCallback } from 'react';
 import AdminQRDisplay from './components/AdminQRDisplay';
 import MobileQRScanner from './components/MobileQRScanner';
 import StudentDashboard from './components/StudentDashboard';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
+function readStoredUser() {
+  try {
+    const raw = localStorage.getItem('user');
+    if (!raw || raw === 'null' || raw === 'undefined') return null;
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === 'object' ? parsed : null;
+  } catch {
+    localStorage.removeItem('user');
+    localStorage.removeItem('token');
+    return null;
+  }
+}
+
 export default function App() {
-  const [token, setToken] = useState(() => localStorage.getItem('token') || '');
-  const [user, setUser] = useState(() => {
-    try {
-      return JSON.parse(localStorage.getItem('user') || 'null');
-    } catch {
-      return null;
-    }
+  const [token, setToken] = useState(() => {
+    const t = localStorage.getItem('token');
+    return t && t !== 'null' && t !== 'undefined' ? t : '';
   });
+  const [user, setUser] = useState(readStoredUser);
 
   const [role, setRole] = useState('student'); // 'student' | 'teacher'
   const [mode, setMode] = useState('login'); // 'login' | 'register'
@@ -26,6 +36,10 @@ export default function App() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
   const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
+
+  const handleScanSuccess = useCallback(() => {
+    setDashboardRefreshKey((k) => k + 1);
+  }, []);
 
   const switchMode = (nextMode) => {
     setMode(nextMode);
@@ -55,8 +69,17 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+
+      const text = await res.text();
+      let data;
+      try {
+        data = JSON.parse(text);
+      } catch {
+        throw new Error('Could not reach backend API. Verify VITE_API_URL in Vercel.');
+      }
+
       if (!res.ok) throw new Error(data.error || 'Authentication failed');
+      if (!data.token || !data.user) throw new Error('Incomplete login response from server.');
 
       localStorage.setItem('token', data.token);
       localStorage.setItem('user', JSON.stringify(data.user));
@@ -78,7 +101,6 @@ export default function App() {
     setError('');
   };
 
-  // Logged-in Portal View
   if (token && user) {
     const isTeacher = user.role === 'teacher' || user.role === 'admin';
     return (
@@ -128,7 +150,7 @@ export default function App() {
               <MobileQRScanner
                 token={token}
                 apiBase={API_BASE}
-                onSuccess={() => setDashboardRefreshKey((k) => k + 1)}
+                onSuccess={handleScanSuccess}
               />
               <StudentDashboard
                 key={dashboardRefreshKey}
@@ -142,7 +164,6 @@ export default function App() {
     );
   }
 
-  // Login / Register View
   return (
     <div
       style={{
@@ -172,7 +193,6 @@ export default function App() {
           {mode === 'login' ? 'Sign in to your portal' : 'Create a new account'}
         </p>
 
-        {/* Role Selector */}
         <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
           <button
             type="button"
