@@ -1,46 +1,81 @@
 import { useState } from 'react';
-import {
-  GraduationCap,
-  ArrowRight,
-  Mail,
-  Lock,
-  User,
-  Hash,
-  Eye,
-  EyeOff,
-  LogOut,
-  ArrowLeft,
-} from 'lucide-react';
-import './App.css';
 import AdminQRDisplay from './components/AdminQRDisplay';
+import MobileQRScanner from './components/MobileQRScanner';
 import StudentDashboard from './components/StudentDashboard';
 
-const API_BASE = import.meta.env.VITE_API_URL || '';
+const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
 export default function App() {
-  const [screen, setScreen] = useState('welcome'); // 'welcome' | 'auth'
-  const [role, setRole] = useState('student'); // 'student' | 'teacher'
-  const [isRegister, setIsRegister] = useState(false);
-  const [showPassword, setShowPassword] = useState(false);
-
-  const [auth, setAuth] = useState(() => {
-    const saved = localStorage.getItem('attendance_auth');
-    return saved ? JSON.parse(saved) : null;
+  const [token, setToken] = useState(() => localStorage.getItem('token') || '');
+  const [user, setUser] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('user') || 'null');
+    } catch {
+      return null;
+    }
   });
 
-  const [form, setForm] = useState({ full_name: '', email: '', password: '', roll_number: '' });
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
+  const [role, setRole] = useState('student'); // 'student' | 'teacher'
+  const [mode, setMode] = useState('login'); // 'login' | 'register' | 'forgot'
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
+  const [fullName, setFullName] = useState('');
+  const [rollNumber, setRollNumber] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [verificationValue, setVerificationValue] = useState('');
+  const [newPassword, setNewPassword] = useState('');
+
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState('');
+  const [successMsg, setSuccessMsg] = useState('');
+  const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
+
+  const switchMode = (nextMode) => {
+    setMode(nextMode);
     setError('');
+    setSuccessMsg('');
+  };
+
+  const handleAuthSubmit = async (e) => {
+    e.preventDefault();
     setLoading(true);
+    setError('');
+    setSuccessMsg('');
+
     try {
-      const endpoint = isRegister ? '/api/auth/register' : '/api/auth/login';
-      const payload = isRegister
-        ? { ...form, role }
-        : { email: form.email, password: form.password, expectedRole: role };
+      if (mode === 'forgot') {
+        const res = await fetch(`${API_BASE}/api/auth/reset-password`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email,
+            role,
+            verificationValue,
+            newPassword,
+          }),
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.error || 'Could not reset password');
+
+        setSuccessMsg(data.message);
+        setPassword('');
+        setNewPassword('');
+        setVerificationValue('');
+        setMode('login');
+        return;
+      }
+
+      const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
+      const payload =
+        mode === 'login'
+          ? { email, password, expectedRole: role }
+          : {
+              full_name: fullName,
+              email,
+              password,
+              role,
+              roll_number: role === 'student' ? rollNumber : null,
+            };
 
       const res = await fetch(`${API_BASE}${endpoint}`, {
         method: 'POST',
@@ -50,8 +85,10 @@ export default function App() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Authentication failed');
 
-      localStorage.setItem('attendance_auth', JSON.stringify(data));
-      setAuth(data);
+      localStorage.setItem('token', data.token);
+      localStorage.setItem('user', JSON.stringify(data.user));
+      setToken(data.token);
+      setUser(data.user);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -60,243 +97,336 @@ export default function App() {
   };
 
   const handleLogout = () => {
-    localStorage.removeItem('attendance_auth');
-    setAuth(null);
-    setScreen('welcome');
+    localStorage.removeItem('token');
+    localStorage.removeItem('user');
+    setToken('');
+    setUser(null);
+    setPassword('');
+    setError('');
+    setSuccessMsg('');
   };
 
-  // 1. Logged-in Teacher Portal
-  if (auth?.user?.role === 'teacher') {
+  // Logged-in Portal View
+  if (token && user) {
+    const isTeacher = user.role === 'teacher' || user.role === 'admin';
     return (
-      <div className="app-shell" style={{ padding: '1.25rem' }}>
-        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
+      <div style={{ minHeight: '100vh', background: '#f3f4f6', fontFamily: 'system-ui, sans-serif' }}>
+        <header
+          style={{
+            background: '#ffffff',
+            borderBottom: '1px solid #e5e7eb',
+            padding: '12px 20px',
+            display: 'flex',
+            justifyContent: 'space-between',
+            alignItems: 'center',
+          }}
+        >
           <div>
-            <p style={{ fontSize: '0.78rem', color: '#64748b' }}>Teacher Portal</p>
-            <h3 style={{ fontWeight: 700 }}>{auth.user.full_name}</h3>
+            <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#2563eb' }}>
+              {isTeacher ? 'TEACHER PORTAL' : 'STUDENT PORTAL'}
+            </div>
+            <div style={{ fontSize: '1.05rem', fontWeight: 700, color: '#111827' }}>
+              {user.full_name}
+              {!isTeacher && user.roll_number ? ` • Roll: ${user.roll_number}` : ''}
+            </div>
           </div>
+
           <button
+            type="button"
             onClick={handleLogout}
-            style={{ background: '#fee2e2', color: '#dc2626', border: 'none', borderRadius: 10, padding: '8px 12px', fontWeight: 600, cursor: 'pointer', display: 'flex', alignItems: 'center', gap: 6 }}
-          >
-            <LogOut size={16} /> Logout
-          </button>
-        </div>
-        <AdminQRDisplay token={auth.token} apiBase={API_BASE} />
-      </div>
-    );
-  }
-
-  // 2. Logged-in Student Dashboard (Matches Mockup UI)
-  if (auth?.user?.role === 'student') {
-    return (
-      <div className="app-shell">
-        <StudentDashboard
-          user={auth.user}
-          token={auth.token}
-          apiBase={API_BASE}
-          onLogout={handleLogout}
-        />
-      </div>
-    );
-  }
-
-  // 3. Splash Screen (Screen 1 in Mockup)
-  if (screen === 'welcome') {
-    return (
-      <div className="app-shell">
-        <div className="wave-bg" style={{ textAlign: 'center' }}>
-          <div
             style={{
-              width: 84,
-              height: 84,
-              borderRadius: 24,
-              background: 'linear-gradient(135deg, #2563eb, #1e40af)',
-              color: '#fff',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              margin: '0 auto 1.5rem',
-              boxShadow: '0 14px 28px rgba(37, 99, 235, 0.28)',
-            }}
-          >
-            <GraduationCap size={44} />
-          </div>
-
-          <h1 style={{ fontSize: '1.85rem', fontWeight: 800, color: '#0f172a', lineHeight: 1.2 }}>
-            Smart
-            <br />
-            Attendance
-            <br />
-            Tracker
-          </h1>
-
-          <p style={{ fontWeight: 600, color: '#1e293b', marginTop: '0.85rem', fontSize: '0.95rem' }}>
-            Track. Monitor. Excel.
-          </p>
-          <p style={{ color: '#64748b', fontSize: '0.85rem', margin: '0.5rem auto 2.25rem', maxWidth: 260 }}>
-            Stay on top of your attendance and academic progress.
-          </p>
-
-          <button
-            className="btn-primary"
-            onClick={() => {
-              setIsRegister(true);
-              setScreen('auth');
-            }}
-          >
-            <span>Get Started</span>
-            <ArrowRight size={18} />
-          </button>
-
-          <button
-            onClick={() => {
-              setIsRegister(false);
-              setScreen('auth');
-            }}
-            style={{
-              marginTop: '1.15rem',
-              background: 'none',
-              border: 'none',
-              color: '#2563eb',
-              fontWeight: 700,
-              fontSize: '0.95rem',
+              padding: '8px 14px',
+              borderRadius: 8,
+              border: '1px solid #d1d5db',
+              background: '#ffffff',
+              color: '#374151',
+              fontWeight: 600,
               cursor: 'pointer',
             }}
           >
-            Sign In
+            Logout
           </button>
-        </div>
+        </header>
+
+        <main style={{ padding: '1rem 0' }}>
+          {isTeacher ? (
+            <AdminQRDisplay token={token} apiBase={API_BASE} />
+          ) : (
+            <div>
+              <MobileQRScanner
+                token={token}
+                apiBase={API_BASE}
+                onSuccess={() => setDashboardRefreshKey((k) => k + 1)}
+              />
+              <StudentDashboard
+                key={dashboardRefreshKey}
+                token={token}
+                apiBase={API_BASE}
+              />
+            </div>
+          )}
+        </main>
       </div>
     );
   }
 
-  // 4. Interactive Role-Based Login & Registration Screen
+  // Login / Register / Forgot Password View
   return (
-    <div className="app-shell">
-      <div className="wave-bg" style={{ justifyContent: 'flex-start', paddingTop: '2.25rem' }}>
-        <button
-          onClick={() => {
-            setScreen('welcome');
-            setError('');
-          }}
-          style={{ width: 40, height: 40, borderRadius: 12, border: 'none', background: '#fff', display: 'flex', alignItems: 'center', justifyContent: 'center', cursor: 'pointer', marginBottom: '1.25rem', boxShadow: '0 2px 8px rgba(0,0,0,0.06)' }}
-        >
-          <ArrowLeft size={20} />
-        </button>
-
-        <h2 style={{ fontSize: '1.55rem', fontWeight: 800, color: '#0f172a' }}>
-          {isRegister ? 'Create Account' : 'Welcome Back'}
-        </h2>
-        <p style={{ color: '#64748b', fontSize: '0.9rem', margin: '4px 0 1.25rem' }}>
-          {isRegister ? 'Register to start tracking attendance' : 'Sign in to access your portal'}
+    <div
+      style={{
+        minHeight: '100vh',
+        background: '#f3f4f6',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'center',
+        padding: '1rem',
+        fontFamily: 'system-ui, sans-serif',
+      }}
+    >
+      <div
+        style={{
+          width: '100%',
+          maxWidth: 420,
+          background: '#ffffff',
+          borderRadius: 16,
+          padding: '1.75rem',
+          boxShadow: '0 8px 28px rgba(0,0,0,0.08)',
+        }}
+      >
+        <h1 style={{ textAlign: 'center', fontSize: '1.45rem', margin: '0 0 6px', color: '#111827' }}>
+          Smart QR Attendance
+        </h1>
+        <p style={{ textAlign: 'center', fontSize: '0.88rem', color: '#6b7280', margin: '0 0 18px' }}>
+          {mode === 'login'
+            ? 'Sign in to your portal'
+            : mode === 'register'
+            ? 'Create a new account'
+            : 'Verify your details to set a new password'}
         </p>
 
-        {/* Interactive Student vs Teacher Toggle */}
-        <div className="role-pill-group">
+        {/* Role Selector */}
+        <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
           <button
             type="button"
-            className={`role-pill ${role === 'student' ? 'active' : ''}`}
             onClick={() => {
               setRole('student');
               setError('');
             }}
+            style={{
+              flex: 1,
+              padding: '10px',
+              borderRadius: 10,
+              border: role === 'student' ? '2px solid #2563eb' : '1px solid #d1d5db',
+              background: role === 'student' ? '#eff6ff' : '#ffffff',
+              color: role === 'student' ? '#1d4ed8' : '#374151',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
           >
-            Student Portal
+            Student
           </button>
           <button
             type="button"
-            className={`role-pill ${role === 'teacher' ? 'active' : ''}`}
             onClick={() => {
               setRole('teacher');
               setError('');
             }}
+            style={{
+              flex: 1,
+              padding: '10px',
+              borderRadius: 10,
+              border: role === 'teacher' ? '2px solid #2563eb' : '1px solid #d1d5db',
+              background: role === 'teacher' ? '#eff6ff' : '#ffffff',
+              color: role === 'teacher' ? '#1d4ed8' : '#374151',
+              fontWeight: 700,
+              cursor: 'pointer',
+            }}
           >
-            Teacher Portal
+            Teacher
           </button>
         </div>
 
         {error && (
-          <div style={{ background: '#fee2e2', color: '#b91c1c', padding: '10px 14px', borderRadius: 12, fontSize: '0.85rem', marginBottom: '1rem', fontWeight: 500 }}>
+          <div
+            style={{
+              background: '#fee2e2',
+              color: '#991b1b',
+              padding: '10px 12px',
+              borderRadius: 8,
+              fontSize: '0.86rem',
+              marginBottom: 14,
+            }}
+          >
             {error}
           </div>
         )}
 
-        <form onSubmit={handleSubmit} style={{ display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
-          {isRegister && (
-            <>
-              <div className="input-group">
-                <User size={18} color="#64748b" />
-                <input
-                  placeholder="Full Name"
-                  required
-                  value={form.full_name}
-                  onChange={(e) => setForm({ ...form, full_name: e.target.value })}
-                />
-              </div>
+        {successMsg && (
+          <div
+            style={{
+              background: '#dcfce7',
+              color: '#166534',
+              padding: '10px 12px',
+              borderRadius: 8,
+              fontSize: '0.86rem',
+              marginBottom: 14,
+              fontWeight: 600,
+            }}
+          >
+            {successMsg}
+          </div>
+        )}
 
+        <form onSubmit={handleAuthSubmit}>
+          {mode === 'register' && (
+            <>
+              <input
+                type="text"
+                placeholder="Full Name"
+                value={fullName}
+                onChange={(e) => setFullName(e.target.value)}
+                required
+                style={inputStyle}
+              />
               {role === 'student' && (
-                <div className="input-group">
-                  <Hash size={18} color="#64748b" />
-                  <input
-                    placeholder="Roll Number (e.g., 2581202515)"
-                    required
-                    value={form.roll_number}
-                    onChange={(e) => setForm({ ...form, roll_number: e.target.value })}
-                  />
-                </div>
+                <input
+                  type="text"
+                  placeholder="Roll Number (e.g., 21CS104)"
+                  value={rollNumber}
+                  onChange={(e) => setRollNumber(e.target.value)}
+                  required
+                  style={inputStyle}
+                />
               )}
             </>
           )}
 
-          <div className="input-group">
-            <Mail size={18} color="#64748b" />
-            <input
-              type="email"
-              placeholder="Email Address"
-              required
-              value={form.email}
-              onChange={(e) => setForm({ ...form, email: e.target.value })}
-            />
-          </div>
+          <input
+            type="email"
+            placeholder="Registered Email Address"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+            style={inputStyle}
+          />
 
-          <div className="input-group">
-            <Lock size={18} color="#64748b" />
+          {mode === 'forgot' ? (
+            <>
+              <input
+                type="text"
+                placeholder={
+                  role === 'student'
+                    ? 'Enter your Registered Roll Number'
+                    : 'Enter your Registered Full Name'
+                }
+                value={verificationValue}
+                onChange={(e) => setVerificationValue(e.target.value)}
+                required
+                style={inputStyle}
+              />
+              <input
+                type="password"
+                placeholder="New Password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                required
+                style={inputStyle}
+              />
+            </>
+          ) : (
             <input
-              type={showPassword ? 'text' : 'password'}
+              type="password"
               placeholder="Password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
               required
-              value={form.password}
-              onChange={(e) => setForm({ ...form, password: e.target.value })}
+              style={inputStyle}
             />
-            <button
-              type="button"
-              onClick={() => setShowPassword(!showPassword)}
-              style={{ background: 'none', border: 'none', cursor: 'pointer', color: '#64748b', display: 'flex' }}
-            >
-              {showPassword ? <EyeOff size={18} /> : <Eye size={18} />}
-            </button>
-          </div>
+          )}
 
-          <button type="submit" className="btn-primary" disabled={loading} style={{ marginTop: '0.5rem' }}>
-            <span>{loading ? 'Please wait...' : isRegister ? `Register as ${role === 'student' ? 'Student' : 'Teacher'}` : 'Sign In'}</span>
-            <ArrowRight size={18} />
+          {mode === 'login' && (
+            <div style={{ textAlign: 'right', marginBottom: 14, marginTop: -4 }}>
+              <button
+                type="button"
+                onClick={() => switchMode('forgot')}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#2563eb',
+                  fontSize: '0.84rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  padding: 0,
+                }}
+              >
+                Forgot Password?
+              </button>
+            </div>
+          )}
+
+          <button
+            type="submit"
+            disabled={loading}
+            style={{
+              width: '100%',
+              padding: '12px',
+              borderRadius: 10,
+              border: 'none',
+              background: '#2563eb',
+              color: '#ffffff',
+              fontWeight: 700,
+              fontSize: '0.96rem',
+              cursor: 'pointer',
+            }}
+          >
+            {loading
+              ? 'Please wait...'
+              : mode === 'login'
+              ? `Login as ${role === 'teacher' ? 'Teacher' : 'Student'}`
+              : mode === 'register'
+              ? `Register as ${role === 'teacher' ? 'Teacher' : 'Student'}`
+              : 'Reset Password'}
           </button>
         </form>
 
-        <p style={{ textAlign: 'center', marginTop: '1.25rem', fontSize: '0.88rem', color: '#475569' }}>
-          {isRegister ? 'Already have an account?' : "Don't have an account?"}{' '}
-          <button
-            type="button"
-            onClick={() => {
-              setIsRegister(!isRegister);
-              setError('');
-            }}
-            style={{ background: 'none', border: 'none', color: '#2563eb', fontWeight: 700, cursor: 'pointer' }}
-          >
-            {isRegister ? 'Sign In' : 'Get Started'}
-          </button>
-        </p>
+        <div style={{ textAlign: 'center', marginTop: 16, fontSize: '0.88rem', color: '#4b5563' }}>
+          {mode === 'login' ? (
+            <>
+              Don&apos;t have an account?{' '}
+              <button type="button" onClick={() => switchMode('register')} style={linkBtnStyle}>
+                Register
+              </button>
+            </>
+          ) : (
+            <>
+              Remembered your password?{' '}
+              <button type="button" onClick={() => switchMode('login')} style={linkBtnStyle}>
+                Back to Login
+              </button>
+            </>
+          )}
+        </div>
       </div>
     </div>
   );
 }
+
+const inputStyle = {
+  width: '100%',
+  padding: '11px 13px',
+  borderRadius: 10,
+  border: '1px solid #d1d5db',
+  fontSize: '0.92rem',
+  marginBottom: 12,
+  boxSizing: 'border-box',
+};
+
+const linkBtnStyle = {
+  background: 'none',
+  border: 'none',
+  color: '#2563eb',
+  fontWeight: 700,
+  cursor: 'pointer',
+  padding: 0,
+  fontSize: '0.88rem',
+};
