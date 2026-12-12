@@ -1,67 +1,94 @@
-import { useState, useCallback } from 'react';
+import { useState } from 'react';
 import AdminQRDisplay from './components/AdminQRDisplay';
-import MobileQRScanner from './components/MobileQRScanner';
 import StudentDashboard from './components/StudentDashboard';
 
 const API_BASE = (import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
-function readStoredUser() {
-  try {
-    const raw = localStorage.getItem('user');
-    if (!raw || raw === 'null' || raw === 'undefined') return null;
-    const parsed = JSON.parse(raw);
-    return parsed && typeof parsed === 'object' ? parsed : null;
-  } catch {
-    localStorage.removeItem('user');
-    localStorage.removeItem('token');
-    return null;
-  }
-}
-
 export default function App() {
-  const [token, setToken] = useState(() => {
-    const t = localStorage.getItem('token');
-    return t && t !== 'null' && t !== 'undefined' ? t : '';
+  const [token, setToken] = useState(() => localStorage.getItem('token') || '');
+  const [user, setUser] = useState(() => {
+    try {
+      return JSON.parse(localStorage.getItem('user') || 'null');
+    } catch {
+      return null;
+    }
   });
-  const [user, setUser] = useState(readStoredUser);
 
   const [role, setRole] = useState('student'); // 'student' | 'teacher'
-  const [mode, setMode] = useState('login'); // 'login' | 'register'
+  const [mode, setMode] = useState('login'); // 'login' | 'register' | 'forgot'
 
   const [fullName, setFullName] = useState('');
   const [rollNumber, setRollNumber] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [verificationValue, setVerificationValue] = useState('');
+  const [newPassword, setNewPassword] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
-
-  const handleScanSuccess = useCallback(() => {
-    setDashboardRefreshKey((k) => k + 1);
-  }, []);
+  const [successMsg, setSuccessMsg] = useState('');
 
   const switchMode = (nextMode) => {
     setMode(nextMode);
     setError('');
+    setSuccessMsg('');
+  };
+
+  const switchRole = (nextRole) => {
+    setRole(nextRole);
+    setVerificationValue('');
+    setError('');
+    setSuccessMsg('');
+  };
+
+  const parseJsonSafely = async (res) => {
+    const text = await res.text();
+    try {
+      return JSON.parse(text);
+    } catch {
+      throw new Error('Server is waking up or unreachable. Please wait 15 seconds and try again.');
+    }
   };
 
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
     setError('');
+    setSuccessMsg('');
 
     try {
+      if (mode === 'forgot') {
+        const res = await fetch(`${API_BASE}/api/auth/reset-password`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: email.trim(),
+            role,
+            verificationValue: verificationValue.trim(),
+            newPassword,
+          }),
+        });
+        const data = await parseJsonSafely(res);
+        if (!res.ok) throw new Error(data.error || 'Could not reset password');
+
+        setSuccessMsg(data.message);
+        setPassword('');
+        setNewPassword('');
+        setVerificationValue('');
+        setMode('login');
+        return;
+      }
+
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
       const payload =
         mode === 'login'
-          ? { email, password, expectedRole: role }
+          ? { email: email.trim(), password, expectedRole: role }
           : {
-              full_name: fullName,
-              email,
+              full_name: fullName.trim(),
+              email: email.trim(),
               password,
               role,
-              roll_number: role === 'student' ? rollNumber : null,
+              roll_number: role === 'student' ? rollNumber.trim() : null,
             };
 
       const res = await fetch(`${API_BASE}${endpoint}`, {
@@ -69,17 +96,8 @@ export default function App() {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(payload),
       });
-
-      const text = await res.text();
-      let data;
-      try {
-        data = JSON.parse(text);
-      } catch {
-        throw new Error('Could not reach backend API. Verify VITE_API_URL in Vercel.');
-      }
-
+      const data = await parseJsonSafely(res);
       if (!res.ok) throw new Error(data.error || 'Authentication failed');
-      if (!data.token || !data.user) throw new Error('Incomplete login response from server.');
 
       localStorage.setItem('token', data.token);
       localStorage.setItem('user', JSON.stringify(data.user));
@@ -99,10 +117,24 @@ export default function App() {
     setUser(null);
     setPassword('');
     setError('');
+    setSuccessMsg('');
   };
 
-  if (token && user) {
+  // Logged-in Portal View
+  if (token && user?.role) {
     const isTeacher = user.role === 'teacher' || user.role === 'admin';
+
+    if (!isTeacher) {
+      return (
+        <StudentDashboard
+          user={user}
+          token={token}
+          apiBase={API_BASE}
+          onLogout={handleLogout}
+        />
+      );
+    }
+
     return (
       <div style={{ minHeight: '100vh', background: '#f3f4f6', fontFamily: 'system-ui, sans-serif' }}>
         <header
@@ -117,11 +149,10 @@ export default function App() {
         >
           <div>
             <div style={{ fontSize: '0.75rem', fontWeight: 700, color: '#2563eb' }}>
-              {isTeacher ? 'TEACHER PORTAL' : 'STUDENT PORTAL'}
+              TEACHER PORTAL
             </div>
             <div style={{ fontSize: '1.05rem', fontWeight: 700, color: '#111827' }}>
               {user.full_name}
-              {!isTeacher && user.roll_number ? ` • Roll: ${user.roll_number}` : ''}
             </div>
           </div>
 
@@ -143,27 +174,13 @@ export default function App() {
         </header>
 
         <main style={{ padding: '1rem 0' }}>
-          {isTeacher ? (
-            <AdminQRDisplay token={token} apiBase={API_BASE} />
-          ) : (
-            <div>
-              <MobileQRScanner
-                token={token}
-                apiBase={API_BASE}
-                onSuccess={handleScanSuccess}
-              />
-              <StudentDashboard
-                key={dashboardRefreshKey}
-                token={token}
-                apiBase={API_BASE}
-              />
-            </div>
-          )}
+          <AdminQRDisplay token={token} apiBase={API_BASE} />
         </main>
       </div>
     );
   }
 
+  // Login / Register / Forgot Password View
   return (
     <div
       style={{
@@ -190,16 +207,18 @@ export default function App() {
           Smart QR Attendance
         </h1>
         <p style={{ textAlign: 'center', fontSize: '0.88rem', color: '#6b7280', margin: '0 0 18px' }}>
-          {mode === 'login' ? 'Sign in to your portal' : 'Create a new account'}
+          {mode === 'login'
+            ? 'Sign in to your portal'
+            : mode === 'register'
+            ? 'Create a new account'
+            : 'Verify your details to set a new password'}
         </p>
 
+        {/* Role Selector */}
         <div style={{ display: 'flex', gap: 8, marginBottom: 16 }}>
           <button
             type="button"
-            onClick={() => {
-              setRole('student');
-              setError('');
-            }}
+            onClick={() => switchRole('student')}
             style={{
               flex: 1,
               padding: '10px',
@@ -215,10 +234,7 @@ export default function App() {
           </button>
           <button
             type="button"
-            onClick={() => {
-              setRole('teacher');
-              setError('');
-            }}
+            onClick={() => switchRole('teacher')}
             style={{
               flex: 1,
               padding: '10px',
@@ -246,6 +262,22 @@ export default function App() {
             }}
           >
             {error}
+          </div>
+        )}
+
+        {successMsg && (
+          <div
+            style={{
+              background: '#dcfce7',
+              color: '#166534',
+              padding: '10px 12px',
+              borderRadius: 8,
+              fontSize: '0.86rem',
+              marginBottom: 14,
+              fontWeight: 600,
+            }}
+          >
+            {successMsg}
           </div>
         )}
 
@@ -282,14 +314,59 @@ export default function App() {
             style={inputStyle}
           />
 
-          <input
-            type="password"
-            placeholder="Password"
-            value={password}
-            onChange={(e) => setPassword(e.target.value)}
-            required
-            style={inputStyle}
-          />
+          {mode === 'forgot' ? (
+            <>
+              <input
+                type="text"
+                placeholder={
+                  role === 'student'
+                    ? 'Enter your Registered Roll Number'
+                    : 'Enter your Registered Full Name'
+                }
+                value={verificationValue}
+                onChange={(e) => setVerificationValue(e.target.value)}
+                required
+                style={inputStyle}
+              />
+              <input
+                type="password"
+                placeholder="New Password"
+                value={newPassword}
+                onChange={(e) => setNewPassword(e.target.value)}
+                required
+                style={inputStyle}
+              />
+            </>
+          ) : (
+            <input
+              type="password"
+              placeholder="Password"
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              required
+              style={inputStyle}
+            />
+          )}
+
+          {mode === 'login' && (
+            <div style={{ textAlign: 'right', marginBottom: 14, marginTop: -4 }}>
+              <button
+                type="button"
+                onClick={() => switchMode('forgot')}
+                style={{
+                  background: 'none',
+                  border: 'none',
+                  color: '#2563eb',
+                  fontSize: '0.84rem',
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  padding: 0,
+                }}
+              >
+                Forgot Password?
+              </button>
+            </div>
+          )}
 
           <button
             type="submit"
@@ -310,7 +387,9 @@ export default function App() {
               ? 'Please wait...'
               : mode === 'login'
               ? `Login as ${role === 'teacher' ? 'Teacher' : 'Student'}`
-              : `Register as ${role === 'teacher' ? 'Teacher' : 'Student'}`}
+              : mode === 'register'
+              ? `Register as ${role === 'teacher' ? 'Teacher' : 'Student'}`
+              : 'Reset Password'}
           </button>
         </form>
 
@@ -324,9 +403,9 @@ export default function App() {
             </>
           ) : (
             <>
-              Already have an account?{' '}
+              Remembered your password?{' '}
               <button type="button" onClick={() => switchMode('login')} style={linkBtnStyle}>
-                Login
+                Back to Login
               </button>
             </>
           )}
