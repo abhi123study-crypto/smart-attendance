@@ -22,7 +22,7 @@ const pool = new Pool(
       }
 );
 
-const JWT_SECRET = process.env.JWT_SECRET || 'smart_attendance_secret_2026';
+const JWT_SECRET = process.env.JWT_SECRET || 'smart_attendance_prod_secret_2026';
 
 // Automatically align schema & defaults on startup
 async function ensureSchema() {
@@ -30,7 +30,7 @@ async function ensureSchema() {
     await pool.query(`
       ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
       ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'member', 'teacher', 'student'));
-      ALTER TABLE users ADD COLUMN IF NOT EXISTS roll_number VARCHAR(50) UNIQUE;
+      ALTER TABLE users ADD COLUMN IF NOT EXISTS roll_number VARCHAR(50);
 
       ALTER TABLE sessions ADD COLUMN IF NOT EXISTS teacher_id UUID REFERENCES users(user_id) ON DELETE SET NULL;
       ALTER TABLE sessions ADD COLUMN IF NOT EXISTS title VARCHAR(100) DEFAULT 'Lecture Session';
@@ -72,21 +72,29 @@ function getDistanceMeters(lat1, lon1, lat2, lon2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
+// Role-based JWT Auth Middleware with clear diagnostics
 function authenticateRole(requiredRole) {
   return (req, res, next) => {
     const authHeader = req.headers.authorization;
-    if (!authHeader?.startsWith('Bearer ')) {
-      return res.status(401).json({ error: 'Missing login token' });
+    if (!authHeader || !authHeader.startsWith('Bearer ')) {
+      return res.status(401).json({ error: 'Not logged in. Please log in again.' });
+    }
+    const rawToken = authHeader.split(' ')[1]?.trim();
+    if (!rawToken || rawToken === 'null' || rawToken === 'undefined') {
+      return res.status(401).json({ error: 'Login session missing. Please log in again.' });
     }
     try {
-      const decoded = jwt.verify(authHeader.split(' ')[1], JWT_SECRET);
-      if (requiredRole && decoded.role !== requiredRole) {
-        return res.status(403).json({ error: `Access restricted to ${requiredRole}s only` });
+      const decoded = jwt.verify(rawToken, JWT_SECRET);
+      const userRole = decoded.role === 'admin' ? 'teacher' : decoded.role === 'member' ? 'student' : decoded.role;
+      if (requiredRole && userRole !== requiredRole) {
+        return res.status(403).json({ error: `Access restricted to ${requiredRole}s only.` });
       }
-      req.user = decoded;
+      req.user = { ...decoded, role: userRole };
       next();
-    } catch {
-      return res.status(401).json({ error: 'Invalid or expired session' });
+    } catch (err) {
+      return res.status(401).json({
+        error: 'Your login session expired or mismatched server key. Please log out and log in again.',
+      });
     }
   };
 }
@@ -94,20 +102,32 @@ function authenticateRole(requiredRole) {
 // 1. Register Teacher or Student
 app.post('/api/auth/register', async (req, res) => {
   const { full_name, email, password, role, roll_number } = req.body;
-  if (!full_name || !email || !password || !['teacher', 'student'].includes(role)) {
+  const cleanName = (full_name || '').trim();
+  const cleanEmail = (email || '').trim().toLowerCase();
+  const cleanRoll = (roll_number || '').trim() || null;
+
+  if (!cleanName || !cleanEmail || !password || !['teacher', 'student'].includes(role)) {
     return res.status(400).json({ error: 'Name, email, password, and valid role are required.' });
   }
   try {
+    const existing = await pool.query(
+      'SELECT user_id FROM users WHERE LOWER(TRIM(email)) = $1',
+      [cleanEmail]
+    );
+    if (existing.rows.length > 0) {
+      return res.status(409).json({ error: 'This email is already registered. Please log in instead.' });
+    }
+
     const hash = await bcrypt.hash(password, 10);
     const result = await pool.query(
       `INSERT INTO users (full_name, email, password_hash, role, roll_number)
        VALUES ($1, $2, $3, $4, $5)
        RETURNING user_id AS id, full_name, email, role, roll_number`,
-      [full_name, email.toLowerCase(), hash, role, role === 'student' ? roll_number || null : null]
+      [cleanName, cleanEmail, hash, role, role === 'student' ? cleanRoll : null]
     );
     const user = result.rows[0];
     const token = jwt.sign({ id: user.id, role: user.role, name: user.full_name }, JWT_SECRET, {
-      expiresIn: '12h',
+      expiresIn: '7d',
     });
     res.json({ token, user });
   } catch (err) {
@@ -118,35 +138,51 @@ app.post('/api/auth/register', async (req, res) => {
   }
 });
 
-// 2. Role-Enforced Login
+// 2. Role-Enforced Login (Case-insensitive & whitespace-safe)
 app.post('/api/auth/login', async (req, res) => {
   const { email, password, expectedRole } = req.body;
+  const cleanEmail = (email || '').trim().toLowerCase();
+
+  if (!cleanEmail || !password) {
+    return res.status(400).json({ error: 'Email and password are required.' });
+  }
+
   try {
-    const result = await pool.query('SELECT * FROM users WHERE email = $1', [email.toLowerCase()]);
+    const result = await pool.query(
+      'SELECT * FROM users WHERE LOWER(TRIM(email)) = $1 LIMIT 1',
+      [cleanEmail]
+    );
     const user = result.rows[0];
     if (!user || !user.password_hash) {
-      return res.status(401).json({ error: 'Invalid email or password.' });
-    }
-    if (expectedRole && user.role !== expectedRole) {
-      return res.status(403).json({
-        error: `This account is registered as a ${user.role}. Please use the ${user.role} portal.`,
-      });
-    }
-    const valid = await bcrypt.compare(password, user.password_hash);
-    if (!valid) {
-      return res.status(401).json({ error: 'Invalid email or password.' });
+      return res.status(401).json({ error: 'No account found with this email.' });
     }
 
-    const token = jwt.sign({ id: user.user_id, role: user.role, name: user.full_name }, JWT_SECRET, {
-      expiresIn: '12h',
-    });
+    const normalizedRole =
+      user.role === 'admin' ? 'teacher' : user.role === 'member' ? 'student' : user.role;
+
+    if (expectedRole && normalizedRole !== expectedRole) {
+      return res.status(403).json({
+        error: `This email is registered as a ${normalizedRole}. Switch to the ${normalizedRole} login tab.`,
+      });
+    }
+
+    const valid = await bcrypt.compare(password, user.password_hash);
+    if (!valid) {
+      return res.status(401).json({ error: 'Incorrect password for this email.' });
+    }
+
+    const token = jwt.sign(
+      { id: user.user_id, role: normalizedRole, name: user.full_name },
+      JWT_SECRET,
+      { expiresIn: '7d' }
+    );
     res.json({
       token,
       user: {
         id: user.user_id,
         full_name: user.full_name,
         email: user.email,
-        role: user.role,
+        role: normalizedRole,
         roll_number: user.roll_number,
       },
     });
@@ -159,10 +195,10 @@ app.post('/api/auth/login', async (req, res) => {
 app.post('/api/sessions/start', authenticateRole('teacher'), async (req, res) => {
   const className = (req.body.subject || '').trim() || 'General Lecture';
   try {
-    // End any previous active sessions for this teacher
-    await pool.query('UPDATE sessions SET is_active = FALSE WHERE teacher_id = $1 AND is_active = TRUE', [
-      req.user.id,
-    ]);
+    await pool.query(
+      'UPDATE sessions SET is_active = FALSE WHERE teacher_id = $1 AND is_active = TRUE',
+      [req.user.id]
+    );
 
     const secret = crypto.randomBytes(24).toString('hex');
     const sessionRes = await pool.query(
@@ -175,7 +211,7 @@ app.post('/api/sessions/start', authenticateRole('teacher'), async (req, res) =>
     const qrToken = jwt.sign(
       { sessionId: session.session_id, teacherId: req.user.id },
       JWT_SECRET,
-      { expiresIn: '35s' }
+      { expiresIn: '45s' }
     );
 
     res.json({
@@ -191,19 +227,20 @@ app.post('/api/sessions/start', authenticateRole('teacher'), async (req, res) =>
 // 3B. Teacher: End Active Class Session
 app.post('/api/sessions/end', authenticateRole('teacher'), async (req, res) => {
   try {
-    await pool.query('UPDATE sessions SET is_active = FALSE WHERE teacher_id = $1 AND is_active = TRUE', [
-      req.user.id,
-    ]);
+    await pool.query(
+      'UPDATE sessions SET is_active = FALSE WHERE teacher_id = $1 AND is_active = TRUE',
+      [req.user.id]
+    );
     res.json({ message: 'Class session ended.' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
 });
 
-// 3C. Teacher: Refresh Rotating QR Token (35s expiry for 30s refresh cycle)
+// 3C. Teacher: Refresh Rotating QR Token (45s JWT validity for 30s UI cycle)
 app.get('/api/qr-token', authenticateRole('teacher'), async (req, res) => {
   try {
-    let sessionRes = await pool.query(
+    const sessionRes = await pool.query(
       'SELECT * FROM sessions WHERE teacher_id = $1 AND is_active = TRUE ORDER BY created_at DESC LIMIT 1',
       [req.user.id]
     );
@@ -214,7 +251,7 @@ app.get('/api/qr-token', authenticateRole('teacher'), async (req, res) => {
     const qrToken = jwt.sign(
       { sessionId: session.session_id, teacherId: req.user.id },
       JWT_SECRET,
-      { expiresIn: '35s' }
+      { expiresIn: '45s' }
     );
     res.json({
       active: true,
@@ -229,17 +266,32 @@ app.get('/api/qr-token', authenticateRole('teacher'), async (req, res) => {
 
 // 4. Student: Verify QR Scan & Log Attendance
 app.post('/api/mark-attendance', authenticateRole('student'), async (req, res) => {
-  const { qrToken, latitude, longitude } = req.body;
+  let rawQr = (req.body.qrToken || req.body.token || '').trim();
+  if (!rawQr) {
+    return res.status(400).json({ error: 'No QR code data received by server.' });
+  }
+
+  // Handle case where QR string was JSON-encoded
+  if (rawQr.startsWith('{')) {
+    try {
+      const parsed = JSON.parse(rawQr);
+      rawQr = (parsed.qrToken || parsed.token || '').trim();
+    } catch {
+      // Keep rawQr as-is
+    }
+  }
+
   try {
-    const decodedQr = jwt.verify(qrToken, JWT_SECRET);
+    const decodedQr = jwt.verify(rawQr, JWT_SECRET);
     const sessionRes = await pool.query('SELECT * FROM sessions WHERE session_id = $1', [
       decodedQr.sessionId,
     ]);
     const session = sessionRes.rows[0];
     if (!session || !session.is_active) {
-      return res.status(400).json({ error: 'This class session has ended.' });
+      return res.status(400).json({ error: 'This class session has already ended.' });
     }
 
+    const { latitude, longitude } = req.body;
     if (session.room_lat && session.room_lng && latitude && longitude) {
       const dist = getDistanceMeters(session.room_lat, session.room_lng, latitude, longitude);
       if (dist > (session.radius_meters || 50)) {
@@ -255,27 +307,25 @@ app.post('/api/mark-attendance', authenticateRole('student'), async (req, res) =
     res.json({ message: `Attendance recorded for ${req.user.name}!` });
   } catch (err) {
     if (err.name === 'TokenExpiredError') {
-      return res.status(400).json({ error: 'QR code expired. Scan the refreshed code.' });
+      return res.status(400).json({ error: 'QR code expired (over 45s old). Please scan the new QR code.' });
     }
     if (err.code === '23505') {
-      return res.status(409).json({ error: 'You have already marked attendance for this session.' });
+      return res.status(409).json({ error: 'Attendance already marked for this class!' });
     }
-    res.status(400).json({ error: 'Invalid QR code.' });
+    return res.status(400).json({ error: `QR verification failed: ${err.message}` });
   }
 });
 
-// 5. Teacher: Live Attendance Stats (Total Registered, Present, Remaining)
+// 5. Teacher: Live Attendance Stats (All Registered Students, Present, Absent)
 app.get('/api/session-logs', authenticateRole('teacher'), async (req, res) => {
   try {
-    // All registered students
     const allStudentsRes = await pool.query(
       `SELECT user_id, full_name, roll_number, email
        FROM users
-       WHERE role = 'student'
+       WHERE role IN ('student', 'member')
        ORDER BY roll_number ASC NULLS LAST, full_name ASC`
     );
 
-    // Active session for this teacher
     const sessionRes = await pool.query(
       'SELECT * FROM sessions WHERE teacher_id = $1 AND is_active = TRUE ORDER BY created_at DESC LIMIT 1',
       [req.user.id]

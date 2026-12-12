@@ -1,100 +1,104 @@
 import { useEffect, useRef, useState } from 'react';
 import { Html5QrcodeScanner } from 'html5-qrcode';
 
-export default function MobileQRScanner({ token, apiBase = '' }) {
-  const [status, setStatus] = useState(null);
-  const isSubmittingRef = useRef(false);
+export default function MobileQRScanner({ token, apiBase, onSuccess }) {
+  const baseUrl = (apiBase || import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+  const [status, setStatus] = useState({ type: '', message: '' });
+  const isSubmitting = useRef(false);
 
   useEffect(() => {
-    let isMounted = true;
-    const container = document.getElementById('qr-reader');
-    if (container) container.innerHTML = '';
-
     const scanner = new Html5QrcodeScanner(
       'qr-reader',
-      {
-        fps: 10,
-        qrbox: { width: 240, height: 240 },
-        rememberLastUsedCamera: true,
-      },
+      { fps: 10, qrbox: { width: 240, height: 240 } },
       false
     );
 
-    const onScanSuccess = async (decodedText) => {
-      if (!isMounted || isSubmittingRef.current) return;
-      isSubmittingRef.current = true;
-      setStatus({ type: 'info', text: 'Verifying QR code & location...' });
+    const handleScanSuccess = async (decodedText) => {
+      if (isSubmitting.current) return;
+      isSubmitting.current = true;
+      setStatus({ type: 'info', message: 'Verifying QR code...' });
 
-      const getCoords = () =>
-        new Promise((resolve) => {
-          if (!navigator.geolocation) return resolve({});
-          navigator.geolocation.getCurrentPosition(
-            (pos) => resolve({ latitude: pos.coords.latitude, longitude: pos.coords.longitude }),
-            () => resolve({}),
-            { enableHighAccuracy: true, timeout: 5000 }
-          );
-        });
-
-      try {
-        const coords = await getCoords();
-        const res = await fetch(`${apiBase}/api/mark-attendance`, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`,
-          },
-          body: JSON.stringify({
-            qrToken: decodedText,
-            ...coords,
-          }),
-        });
-
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Attendance failed');
-
-        if (isMounted) {
-          setStatus({ type: 'success', text: data.message || 'Attendance recorded!' });
+      const sendAttendance = async (latitude = null, longitude = null) => {
+        try {
+          const res = await fetch(`${baseUrl}/api/mark-attendance`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${token}`,
+            },
+            body: JSON.stringify({
+              qrToken: decodedText.trim(),
+              latitude,
+              longitude,
+            }),
+          });
+          const data = await res.json();
+          if (!res.ok) {
+            throw new Error(data.error || 'Failed to mark attendance');
+          }
+          setStatus({ type: 'success', message: data.message || 'Attendance recorded!' });
+          if (onSuccess) onSuccess();
+        } catch (err) {
+          setStatus({ type: 'error', message: err.message });
+          // Allow retry after 2.5 seconds on error
+          setTimeout(() => {
+            isSubmitting.current = false;
+          }, 2500);
         }
-      } catch (err) {
-        if (isMounted) {
-          setStatus({ type: 'error', text: err.message });
-        }
-      } finally {
-        setTimeout(() => {
-          isSubmittingRef.current = false;
-        }, 3000);
+      };
+
+      if ('geolocation' in navigator) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => sendAttendance(pos.coords.latitude, pos.coords.longitude),
+          () => sendAttendance(null, null),
+          { timeout: 4000 }
+        );
+      } else {
+        sendAttendance(null, null);
       }
     };
 
-    scanner.render(onScanSuccess, () => {});
+    scanner.render(handleScanSuccess, () => {});
 
     return () => {
-      isMounted = false;
       scanner.clear().catch(() => {});
     };
-  }, [token, apiBase]);
-
-  const badgeStyle = {
-    padding: '12px',
-    borderRadius: 8,
-    marginBottom: 14,
-    fontWeight: 500,
-    background:
-      status?.type === 'success' ? '#dcfce7' : status?.type === 'error' ? '#fee2e2' : '#dbeafe',
-    color:
-      status?.type === 'success' ? '#166534' : status?.type === 'error' ? '#991b1b' : '#1e40af',
-  };
+  }, [token, baseUrl, onSuccess]);
 
   return (
-    <div style={{ textAlign: 'center', padding: '1rem', border: '1px solid #e5e7eb', borderRadius: 12 }}>
-      <h3 style={{ marginBottom: 6 }}>Student QR Scanner</h3>
-      <p style={{ color: '#4b5563', fontSize: '0.9rem', marginBottom: 14 }}>
-        Point your camera at the Teacher&apos;s QR code to mark attendance
+    <div style={{ maxWidth: 420, margin: '0 auto', textAlign: 'center', padding: '1rem' }}>
+      <h3 style={{ marginBottom: 8 }}>Scan Classroom QR Code</h3>
+      <p style={{ fontSize: '0.88rem', color: '#4b5563', marginBottom: 14 }}>
+        Point your camera at the teacher&apos;s screen to mark attendance
       </p>
 
-      {status && <div style={badgeStyle}>{status.text}</div>}
+      <div id="qr-reader" style={{ width: '100%', borderRadius: 12, overflow: 'hidden' }} />
 
-      <div id="qr-reader" style={{ width: '100%', maxWidth: 360, margin: '0 auto' }} />
+      {status.message && (
+        <div
+          style={{
+            marginTop: 14,
+            padding: '12px 14px',
+            borderRadius: 10,
+            fontWeight: 600,
+            fontSize: '0.92rem',
+            background:
+              status.type === 'success'
+                ? '#dcfce7'
+                : status.type === 'error'
+                ? '#fee2e2'
+                : '#eff6ff',
+            color:
+              status.type === 'success'
+                ? '#166534'
+                : status.type === 'error'
+                ? '#991b1b'
+                : '#1d4ed8',
+          }}
+        >
+          {status.message}
+        </div>
+      )}
     </div>
   );
 }
