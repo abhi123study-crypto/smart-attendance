@@ -16,55 +16,28 @@ export default function App() {
   });
 
   const [role, setRole] = useState('student'); // 'student' | 'teacher'
-  const [mode, setMode] = useState('login'); // 'login' | 'register' | 'forgot'
+  const [mode, setMode] = useState('login'); // 'login' | 'register'
 
   const [fullName, setFullName] = useState('');
   const [rollNumber, setRollNumber] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
-  const [verificationValue, setVerificationValue] = useState('');
-  const [newPassword, setNewPassword] = useState('');
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState('');
-  const [successMsg, setSuccessMsg] = useState('');
   const [dashboardRefreshKey, setDashboardRefreshKey] = useState(0);
 
   const switchMode = (nextMode) => {
     setMode(nextMode);
     setError('');
-    setSuccessMsg('');
   };
 
   const handleAuthSubmit = async (e) => {
     e.preventDefault();
     setLoading(true);
     setError('');
-    setSuccessMsg('');
 
     try {
-      if (mode === 'forgot') {
-        const res = await fetch(`${API_BASE}/api/auth/reset-password`, {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            email,
-            role,
-            verificationValue,
-            newPassword,
-          }),
-        });
-        const data = await res.json();
-        if (!res.ok) throw new Error(data.error || 'Could not reset password');
-
-        setSuccessMsg(data.message);
-        setPassword('');
-        setNewPassword('');
-        setVerificationValue('');
-        setMode('login');
-        return;
-      }
-
       const endpoint = mode === 'login' ? '/api/auth/login' : '/api/auth/register';
       const payload =
         mode === 'login'
@@ -103,7 +76,6 @@ export default function App() {
     setUser(null);
     setPassword('');
     setError('');
-    setSuccessMsg('');
   };
 
   // Logged-in Portal View
@@ -170,7 +142,7 @@ export default function App() {
     );
   }
 
-  // Login / Register / Forgot Password View
+  // Login / Register View
   return (
     <div
       style={{
@@ -197,11 +169,7 @@ export default function App() {
           Smart QR Attendance
         </h1>
         <p style={{ textAlign: 'center', fontSize: '0.88rem', color: '#6b7280', margin: '0 0 18px' }}>
-          {mode === 'login'
-            ? 'Sign in to your portal'
-            : mode === 'register'
-            ? 'Create a new account'
-            : 'Verify your details to set a new password'}
+          {mode === 'login' ? 'Sign in to your portal' : 'Create a new account'}
         </p>
 
         {/* Role Selector */}
@@ -261,22 +229,6 @@ export default function App() {
           </div>
         )}
 
-        {successMsg && (
-          <div
-            style={{
-              background: '#dcfce7',
-              color: '#166534',
-              padding: '10px 12px',
-              borderRadius: 8,
-              fontSize: '0.86rem',
-              marginBottom: 14,
-              fontWeight: 600,
-            }}
-          >
-            {successMsg}
-          </div>
-        )}
-
         <form onSubmit={handleAuthSubmit}>
           {mode === 'register' && (
             <>
@@ -310,59 +262,14 @@ export default function App() {
             style={inputStyle}
           />
 
-          {mode === 'forgot' ? (
-            <>
-              <input
-                type="text"
-                placeholder={
-                  role === 'student'
-                    ? 'Enter your Registered Roll Number'
-                    : 'Enter your Registered Full Name'
-                }
-                value={verificationValue}
-                onChange={(e) => setVerificationValue(e.target.value)}
-                required
-                style={inputStyle}
-              />
-              <input
-                type="password"
-                placeholder="New Password"
-                value={newPassword}
-                onChange={(e) => setNewPassword(e.target.value)}
-                required
-                style={inputStyle}
-              />
-            </>
-          ) : (
-            <input
-              type="password"
-              placeholder="Password"
-              value={password}
-              onChange={(e) => setPassword(e.target.value)}
-              required
-              style={inputStyle}
-            />
-          )}
-
-          {mode === 'login' && (
-            <div style={{ textAlign: 'right', marginBottom: 14, marginTop: -4 }}>
-              <button
-                type="button"
-                onClick={() => switchMode('forgot')}
-                style={{
-                  background: 'none',
-                  border: 'none',
-                  color: '#2563eb',
-                  fontSize: '0.84rem',
-                  fontWeight: 600,
-                  cursor: 'pointer',
-                  padding: 0,
-                }}
-              >
-                Forgot Password?
-              </button>
-            </div>
-          )}
+          <input
+            type="password"
+            placeholder="Password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            required
+            style={inputStyle}
+          />
 
           <button
             type="submit"
@@ -383,9 +290,7 @@ export default function App() {
               ? 'Please wait...'
               : mode === 'login'
               ? `Login as ${role === 'teacher' ? 'Teacher' : 'Student'}`
-              : mode === 'register'
-              ? `Register as ${role === 'teacher' ? 'Teacher' : 'Student'}`
-              : 'Reset Password'}
+              : `Register as ${role === 'teacher' ? 'Teacher' : 'Student'}`}
           </button>
         </form>
 
@@ -399,9 +304,9 @@ export default function App() {
             </>
           ) : (
             <>
-              Remembered your password?{' '}
+              Already have an account?{' '}
               <button type="button" onClick={() => switchMode('login')} style={linkBtnStyle}>
-                Back to Login
+                Login
               </button>
             </>
           )}

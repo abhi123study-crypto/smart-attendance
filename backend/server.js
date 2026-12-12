@@ -72,7 +72,7 @@ function getDistanceMeters(lat1, lon1, lat2, lon2) {
   return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
 }
 
-// Role-based JWT Auth Middleware with clear diagnostics
+// Role-based JWT Auth Middleware
 function authenticateRole(requiredRole) {
   return (req, res, next) => {
     const authHeader = req.headers.authorization;
@@ -139,7 +139,7 @@ app.post('/api/auth/register', async (req, res) => {
   }
 });
 
-// 2A. Role-Enforced Login (Case-insensitive & whitespace-safe)
+// 2. Role-Enforced Login
 app.post('/api/auth/login', async (req, res) => {
   const { email, password, expectedRole } = req.body;
   const cleanEmail = (email || '').trim().toLowerCase();
@@ -187,66 +187,6 @@ app.post('/api/auth/login', async (req, res) => {
         roll_number: user.roll_number,
       },
     });
-  } catch (err) {
-    res.status(500).json({ error: err.message });
-  }
-});
-
-// 2B. Reset Password (Verified by Email + Roll Number for Students, or Email + Full Name for Teachers)
-app.post('/api/auth/reset-password', async (req, res) => {
-  const { email, role, verificationValue, newPassword } = req.body;
-  const cleanEmail = (email || '').trim().toLowerCase();
-  const cleanVerify = (verificationValue || '').trim().toLowerCase();
-
-  if (!cleanEmail || !cleanVerify || !newPassword || newPassword.length < 4) {
-    return res.status(400).json({
-      error: 'Email, verification detail, and a new password (at least 4 characters) are required.',
-    });
-  }
-
-  try {
-    const result = await pool.query(
-      'SELECT * FROM users WHERE LOWER(TRIM(email)) = $1 LIMIT 1',
-      [cleanEmail]
-    );
-    const user = result.rows[0];
-    if (!user) {
-      return res.status(404).json({ error: 'No account found with this email address.' });
-    }
-
-    const normalizedRole =
-      user.role === 'admin' ? 'teacher' : user.role === 'member' ? 'student' : user.role;
-
-    if (role && normalizedRole !== role) {
-      return res.status(403).json({
-        error: `This email belongs to a ${normalizedRole} account. Switch to the ${normalizedRole} portal first.`,
-      });
-    }
-
-    // Verify ownership: Students match Roll Number; Teachers match Full Name
-    if (normalizedRole === 'student') {
-      const dbRoll = (user.roll_number || '').trim().toLowerCase();
-      if (!dbRoll || dbRoll !== cleanVerify) {
-        return res.status(401).json({
-          error: 'Roll Number does not match our records for this email.',
-        });
-      }
-    } else {
-      const dbName = (user.full_name || '').trim().toLowerCase();
-      if (!dbName || dbName !== cleanVerify) {
-        return res.status(401).json({
-          error: 'Full Name does not match our records for this email.',
-        });
-      }
-    }
-
-    const newHash = await bcrypt.hash(newPassword, 10);
-    await pool.query('UPDATE users SET password_hash = $1 WHERE user_id = $2', [
-      newHash,
-      user.user_id,
-    ]);
-
-    res.json({ message: 'Password updated successfully! You can now log in with your new password.' });
   } catch (err) {
     res.status(500).json({ error: err.message });
   }
