@@ -365,6 +365,70 @@ app.get('/api/session-logs', authenticateRole('teacher'), async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+// 5B. Teacher: Attendance Records of the Last Class Session
+app.get('/api/sessions/last', authenticateRole('teacher'), async (req, res) => {
+  try {
+    // Prefer the most recently ended class; fall back to the latest session if none ended yet
+    let sessionRes = await pool.query(
+      `SELECT * FROM sessions
+       WHERE teacher_id = $1 AND is_active = FALSE
+       ORDER BY created_at DESC
+       LIMIT 1`,
+      [req.user.id]
+    );
+
+    if (sessionRes.rows.length === 0) {
+      sessionRes = await pool.query(
+        `SELECT * FROM sessions
+         WHERE teacher_id = $1
+         ORDER BY created_at DESC
+         LIMIT 1`,
+        [req.user.id]
+      );
+    }
+
+    const lastSession = sessionRes.rows[0];
+    if (!lastSession) {
+      return res.json({ session: null });
+    }
+
+    const allStudentsRes = await pool.query(
+      `SELECT user_id, full_name, roll_number, email
+       FROM users
+       WHERE role IN ('student', 'member')
+       ORDER BY roll_number ASC NULLS LAST, full_name ASC`
+    );
+
+    const logsRes = await pool.query(
+      `SELECT u.user_id, u.full_name, u.roll_number, u.email, a.scanned_at
+       FROM attendance_logs a
+       JOIN users u ON a.student_id = u.user_id
+       WHERE a.session_id = $1
+       ORDER BY a.scanned_at ASC`,
+      [lastSession.session_id]
+    );
+
+    const presentStudents = logsRes.rows;
+    const presentIds = new Set(presentStudents.map((s) => s.user_id));
+    const absentStudents = allStudentsRes.rows.filter((s) => !presentIds.has(s.user_id));
+
+    res.json({
+      session: {
+        sessionId: lastSession.session_id,
+        subject: lastSession.subject_name || lastSession.title || 'General Lecture',
+        createdAt: lastSession.created_at,
+        isActive: lastSession.is_active,
+      },
+      totalStudents: allStudentsRes.rows.length,
+      presentCount: presentStudents.length,
+      absentCount: absentStudents.length,
+      presentStudents,
+      absentStudents,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
 
 // 6. Student: Attendance Percentage & Subject Breakdown
 app.get('/api/student/dashboard', authenticateRole('student'), async (req, res) => {
