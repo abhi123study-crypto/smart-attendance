@@ -4,7 +4,7 @@ import { QRCodeSVG } from 'qrcode.react';
 export default function AdminQRDisplay({ token, apiBase }) {
   const baseUrl = (apiBase || import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
 
-  // 'roster' = Page 1 | 'session' = Page 2 (Live QR) | 'lastClass' = Page 3 (Last Class Records)
+  // 'roster' = Page 1 | 'session' = Page 2 (Live QR) | 'history' = Page 3 (All Class Records)
   const [page, setPage] = useState('roster');
   const [classNameInput, setClassNameInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -23,10 +23,12 @@ export default function AdminQRDisplay({ token, apiBase }) {
   });
   const [rosterTab, setRosterTab] = useState('present');
 
-  // State for Last Class Records page
-  const [lastClassData, setLastClassData] = useState(null);
-  const [loadingLastClass, setLoadingLastClass] = useState(false);
-  const [lastClassTab, setLastClassTab] = useState('present');
+  // State for All Class Records (History list + Selected class detail)
+  const [historyList, setHistoryList] = useState([]);
+  const [loadingHistory, setLoadingHistory] = useState(false);
+  const [selectedRecord, setSelectedRecord] = useState(null);
+  const [loadingRecord, setLoadingRecord] = useState(false);
+  const [historyTab, setHistoryTab] = useState('present');
 
   const [error, setError] = useState('');
   const isFetchingQr = useRef(false);
@@ -59,27 +61,45 @@ export default function AdminQRDisplay({ token, apiBase }) {
     }
   }, [token, baseUrl]);
 
-  const fetchLastClass = useCallback(async () => {
-    setLoadingLastClass(true);
+  const fetchHistoryList = useCallback(async () => {
+    setLoadingHistory(true);
     setError('');
     try {
-      const res = await fetch(`${baseUrl}/api/sessions/last`, {
+      const res = await fetch(`${baseUrl}/api/sessions/history`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not load last class records');
-      setLastClassData(data);
+      if (!res.ok) throw new Error(data.error || 'Could not load class history');
+      setHistoryList(Array.isArray(data.sessions) ? data.sessions : []);
     } catch (err) {
       setError(err.message);
     } finally {
-      setLoadingLastClass(false);
+      setLoadingHistory(false);
     }
   }, [token, baseUrl]);
 
-  const openLastClassPage = () => {
-    setPage('lastClass');
-    setLastClassTab('present');
-    fetchLastClass();
+  const fetchSessionRecord = async (sessionId) => {
+    setLoadingRecord(true);
+    setError('');
+    try {
+      const res = await fetch(`${baseUrl}/api/sessions/${sessionId}/records`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Could not load class attendance record');
+      setSelectedRecord(data);
+      setHistoryTab('present');
+    } catch (err) {
+      setError(err.message);
+    } finally {
+      setLoadingRecord(false);
+    }
+  };
+
+  const openHistoryPage = () => {
+    setPage('history');
+    setSelectedRecord(null);
+    fetchHistoryList();
   };
 
   const refreshQrToken = useCallback(async () => {
@@ -206,9 +226,9 @@ export default function AdminQRDisplay({ token, apiBase }) {
   const progressPct =
     stats.totalStudents > 0 ? Math.round((stats.presentCount / stats.totalStudents) * 100) : 0;
 
-  const lastClassPct =
-    lastClassData?.totalStudents > 0
-      ? Math.round((lastClassData.presentCount / lastClassData.totalStudents) * 100)
+  const selectedRecordPct =
+    selectedRecord?.totalStudents > 0
+      ? Math.round((selectedRecord.presentCount / selectedRecord.totalStudents) * 100)
       : 0;
 
   return (
@@ -262,7 +282,7 @@ export default function AdminQRDisplay({ token, apiBase }) {
             <div style={{ display: 'flex', gap: 8, flexWrap: 'wrap' }}>
               <button
                 type="button"
-                onClick={openLastClassPage}
+                onClick={openHistoryPage}
                 style={{
                   background: 'rgba(255, 255, 255, 0.18)',
                   color: '#ffffff',
@@ -274,7 +294,7 @@ export default function AdminQRDisplay({ token, apiBase }) {
                   cursor: 'pointer',
                 }}
               >
-                Last Class Records
+                Class History
               </button>
 
               {qrToken && (
@@ -713,9 +733,9 @@ export default function AdminQRDisplay({ token, apiBase }) {
       )}
 
       {/* =====================================================================
-          PAGE 3: LAST CLASS ATTENDANCE RECORDS
+          PAGE 3: ALL CLASS ATTENDANCE RECORDS (LIST + DRILL-DOWN)
          ===================================================================== */}
-      {page === 'lastClass' && (
+      {page === 'history' && (
         <div>
           <div
             style={{
@@ -727,7 +747,7 @@ export default function AdminQRDisplay({ token, apiBase }) {
           >
             <button
               type="button"
-              onClick={() => setPage('roster')}
+              onClick={() => (selectedRecord ? setSelectedRecord(null) : setPage('roster'))}
               style={{
                 padding: '8px 12px',
                 borderRadius: 8,
@@ -739,12 +759,16 @@ export default function AdminQRDisplay({ token, apiBase }) {
                 cursor: 'pointer',
               }}
             >
-              ← Back to Student List
+              {selectedRecord ? '← All Classes' : '← Back to Student List'}
             </button>
 
             <button
               type="button"
-              onClick={fetchLastClass}
+              onClick={() =>
+                selectedRecord
+                  ? fetchSessionRecord(selectedRecord.session.sessionId)
+                  : fetchHistoryList()
+              }
               style={{
                 padding: '8px 12px',
                 borderRadius: 8,
@@ -760,35 +784,126 @@ export default function AdminQRDisplay({ token, apiBase }) {
             </button>
           </div>
 
-          {loadingLastClass ? (
-            <div
-              style={{
-                background: '#ffffff',
-                border: '1px solid #e5e7eb',
-                borderRadius: 16,
-                padding: '2rem',
-                textAlign: 'center',
-                color: '#6b7280',
-              }}
-            >
-              Loading last class records...
-            </div>
-          ) : !lastClassData?.session ? (
-            <div
-              style={{
-                background: '#ffffff',
-                border: '1px solid #e5e7eb',
-                borderRadius: 16,
-                padding: '2rem',
-                textAlign: 'center',
-                color: '#6b7280',
-              }}
-            >
-              No previous class sessions found yet. Start and end a class session to see its record here.
-            </div>
-          ) : (
+          {/* VIEW A: LIST OF ALL CLASSES TAKEN */}
+          {!selectedRecord && (
             <div>
-              {/* Last Class Header */}
+              <h2 style={{ margin: '0 0 12px', fontSize: '1.2rem', color: '#111827' }}>
+                All Class Records ({historyList.length})
+              </h2>
+
+              {loadingHistory || loadingRecord ? (
+                <div
+                  style={{
+                    background: '#ffffff',
+                    border: '1px solid #e5e7eb',
+                    borderRadius: 16,
+                    padding: '2rem',
+                    textAlign: 'center',
+                    color: '#6b7280',
+                  }}
+                >
+                  Loading class records...
+                </div>
+              ) : historyList.length === 0 ? (
+                <div
+                  style={{
+                    background: '#ffffff',
+                    border: '1px solid #e5e7eb',
+                    borderRadius: 16,
+                    padding: '2rem',
+                    textAlign: 'center',
+                    color: '#6b7280',
+                  }}
+                >
+                  No classes have been taken yet. Start a class session to record attendance.
+                </div>
+              ) : (
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
+                  {historyList.map((cls) => {
+                    const pct =
+                      cls.totalStudents > 0
+                        ? Math.round((cls.presentCount / cls.totalStudents) * 100)
+                        : 0;
+                    return (
+                      <div
+                        key={cls.sessionId}
+                        onClick={() => fetchSessionRecord(cls.sessionId)}
+                        style={{
+                          background: '#ffffff',
+                          border: '1px solid #e5e7eb',
+                          borderRadius: 14,
+                          padding: '14px 16px',
+                          cursor: 'pointer',
+                          boxShadow: '0 2px 10px rgba(0,0,0,0.03)',
+                        }}
+                      >
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            gap: 8,
+                            marginBottom: 4,
+                          }}
+                        >
+                          <strong style={{ fontSize: '1rem', color: '#111827' }}>
+                            {cls.subject}
+                          </strong>
+                          <span
+                            style={{
+                              fontSize: '0.72rem',
+                              fontWeight: 700,
+                              padding: '3px 8px',
+                              borderRadius: 999,
+                              background: cls.isActive ? '#dcfce7' : '#f3f4f6',
+                              color: cls.isActive ? '#15803d' : '#4b5563',
+                            }}
+                          >
+                            {cls.isActive ? 'Active' : 'Completed'}
+                          </span>
+                        </div>
+
+                        <div
+                          style={{
+                            display: 'flex',
+                            justifyContent: 'space-between',
+                            alignItems: 'center',
+                            fontSize: '0.82rem',
+                            color: '#6b7280',
+                            marginBottom: 8,
+                          }}
+                        >
+                          <span>
+                            {new Date(cls.createdAt).toLocaleString([], {
+                              dateStyle: 'medium',
+                              timeStyle: 'short',
+                            })}
+                          </span>
+                          <span style={{ fontWeight: 700, color: '#16a34a' }}>
+                            {cls.presentCount} / {cls.totalStudents} Present ({pct}%) ›
+                          </span>
+                        </div>
+
+                        <div style={{ height: 6, background: '#e5e7eb', borderRadius: 999, overflow: 'hidden' }}>
+                          <div
+                            style={{
+                              width: `${pct}%`,
+                              height: '100%',
+                              background: pct >= 75 ? '#16a34a' : '#f59e0b',
+                            }}
+                          />
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* VIEW B: SELECTED CLASS DETAILED PRESENT / ABSENT RECORD */}
+          {selectedRecord && (
+            <div>
               <div
                 style={{
                   background: '#ffffff',
@@ -809,7 +924,7 @@ export default function AdminQRDisplay({ token, apiBase }) {
                       letterSpacing: '0.05em',
                     }}
                   >
-                    Last Class Record
+                    Class Attendance Record
                   </span>
                   <span
                     style={{
@@ -817,25 +932,24 @@ export default function AdminQRDisplay({ token, apiBase }) {
                       fontWeight: 700,
                       padding: '3px 9px',
                       borderRadius: 999,
-                      background: lastClassData.session.isActive ? '#dcfce7' : '#f3f4f6',
-                      color: lastClassData.session.isActive ? '#15803d' : '#4b5563',
+                      background: selectedRecord.session.isActive ? '#dcfce7' : '#f3f4f6',
+                      color: selectedRecord.session.isActive ? '#15803d' : '#4b5563',
                     }}
                   >
-                    {lastClassData.session.isActive ? 'In Progress' : 'Completed'}
+                    {selectedRecord.session.isActive ? 'In Progress' : 'Completed'}
                   </span>
                 </div>
 
                 <h2 style={{ margin: '6px 0 4px', fontSize: '1.25rem', color: '#111827' }}>
-                  {lastClassData.session.subject}
+                  {selectedRecord.session.subject}
                 </h2>
                 <p style={{ margin: 0, fontSize: '0.85rem', color: '#6b7280' }}>
-                  {new Date(lastClassData.session.createdAt).toLocaleString([], {
+                  {new Date(selectedRecord.session.createdAt).toLocaleString([], {
                     dateStyle: 'medium',
                     timeStyle: 'short',
                   })}
                 </p>
 
-                {/* Progress Bar */}
                 <div style={{ marginTop: 14 }}>
                   <div
                     style={{
@@ -847,12 +961,12 @@ export default function AdminQRDisplay({ token, apiBase }) {
                     }}
                   >
                     <span>Attendance Rate</span>
-                    <strong>{lastClassPct}%</strong>
+                    <strong>{selectedRecordPct}%</strong>
                   </div>
                   <div style={{ height: 8, background: '#e5e7eb', borderRadius: 999, overflow: 'hidden' }}>
                     <div
                       style={{
-                        width: `${lastClassPct}%`,
+                        width: `${selectedRecordPct}%`,
                         height: '100%',
                         background: '#16a34a',
                       }}
@@ -861,7 +975,6 @@ export default function AdminQRDisplay({ token, apiBase }) {
                 </div>
               </div>
 
-              {/* Summary Cards */}
               <div
                 style={{
                   display: 'grid',
@@ -881,7 +994,7 @@ export default function AdminQRDisplay({ token, apiBase }) {
                 >
                   <div style={{ fontSize: '0.75rem', color: '#1d4ed8', fontWeight: 700 }}>TOTAL</div>
                   <div style={{ fontSize: '1.5rem', fontWeight: 800, color: '#1e3a8a' }}>
-                    {lastClassData.totalStudents}
+                    {selectedRecord.totalStudents}
                   </div>
                 </div>
 
@@ -896,7 +1009,7 @@ export default function AdminQRDisplay({ token, apiBase }) {
                 >
                   <div style={{ fontSize: '0.75rem', color: '#15803d', fontWeight: 700 }}>PRESENT</div>
                   <div style={{ fontSize: '1.5rem', fontWeight: 800, color: '#14532d' }}>
-                    {lastClassData.presentCount}
+                    {selectedRecord.presentCount}
                   </div>
                 </div>
 
@@ -911,12 +1024,11 @@ export default function AdminQRDisplay({ token, apiBase }) {
                 >
                   <div style={{ fontSize: '0.75rem', color: '#b91c1c', fontWeight: 700 }}>ABSENT</div>
                   <div style={{ fontSize: '1.5rem', fontWeight: 800, color: '#7f1d1d' }}>
-                    {lastClassData.absentCount}
+                    {selectedRecord.absentCount}
                   </div>
                 </div>
               </div>
 
-              {/* Present vs Absent Lists */}
               <div
                 style={{
                   background: '#ffffff',
@@ -929,48 +1041,48 @@ export default function AdminQRDisplay({ token, apiBase }) {
                 <div style={{ display: 'flex', gap: 8, marginBottom: 12 }}>
                   <button
                     type="button"
-                    onClick={() => setLastClassTab('present')}
+                    onClick={() => setHistoryTab('present')}
                     style={{
                       flex: 1,
                       padding: '9px 10px',
                       borderRadius: 8,
-                      border: lastClassTab === 'present' ? '1px solid #16a34a' : '1px solid #e5e7eb',
-                      background: lastClassTab === 'present' ? '#dcfce7' : '#f9fafb',
-                      color: lastClassTab === 'present' ? '#166534' : '#4b5563',
+                      border: historyTab === 'present' ? '1px solid #16a34a' : '1px solid #e5e7eb',
+                      background: historyTab === 'present' ? '#dcfce7' : '#f9fafb',
+                      color: historyTab === 'present' ? '#166534' : '#4b5563',
                       fontWeight: 700,
                       fontSize: '0.86rem',
                       cursor: 'pointer',
                     }}
                   >
-                    Present ({lastClassData.presentCount})
+                    Present ({selectedRecord.presentCount})
                   </button>
                   <button
                     type="button"
-                    onClick={() => setLastClassTab('absent')}
+                    onClick={() => setHistoryTab('absent')}
                     style={{
                       flex: 1,
                       padding: '9px 10px',
                       borderRadius: 8,
-                      border: lastClassTab === 'absent' ? '1px solid #dc2626' : '1px solid #e5e7eb',
-                      background: lastClassTab === 'absent' ? '#fee2e2' : '#f9fafb',
-                      color: lastClassTab === 'absent' ? '#991b1b' : '#4b5563',
+                      border: historyTab === 'absent' ? '1px solid #dc2626' : '1px solid #e5e7eb',
+                      background: historyTab === 'absent' ? '#fee2e2' : '#f9fafb',
+                      color: historyTab === 'absent' ? '#991b1b' : '#4b5563',
                       fontWeight: 700,
                       fontSize: '0.86rem',
                       cursor: 'pointer',
                     }}
                   >
-                    Absent ({lastClassData.absentCount})
+                    Absent ({selectedRecord.absentCount})
                   </button>
                 </div>
 
-                {lastClassTab === 'present' ? (
-                  lastClassData.presentStudents.length === 0 ? (
+                {historyTab === 'present' ? (
+                  selectedRecord.presentStudents.length === 0 ? (
                     <p style={{ color: '#6b7280', fontSize: '0.88rem', textAlign: 'center', padding: 12 }}>
                       No students were marked present in this class.
                     </p>
                   ) : (
                     <ul style={{ listStyle: 'none', padding: 0, margin: 0, maxHeight: 300, overflowY: 'auto' }}>
-                      {lastClassData.presentStudents.map((s) => (
+                      {selectedRecord.presentStudents.map((s) => (
                         <li
                           key={s.user_id}
                           style={{
@@ -998,13 +1110,13 @@ export default function AdminQRDisplay({ token, apiBase }) {
                       ))}
                     </ul>
                   )
-                ) : lastClassData.absentStudents.length === 0 ? (
+                ) : selectedRecord.absentStudents.length === 0 ? (
                   <p style={{ color: '#16a34a', fontSize: '0.88rem', textAlign: 'center', padding: 12 }}>
                     100% attendance — no absent students!
                   </p>
                 ) : (
                   <ul style={{ listStyle: 'none', padding: 0, margin: 0, maxHeight: 300, overflowY: 'auto' }}>
-                    {lastClassData.absentStudents.map((s) => (
+                    {selectedRecord.absentStudents.map((s) => (
                       <li
                         key={s.user_id}
                         style={{

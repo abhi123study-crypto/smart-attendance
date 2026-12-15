@@ -365,31 +365,56 @@ app.get('/api/session-logs', authenticateRole('teacher'), async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
-// 5B. Teacher: Attendance Records of the Last Class Session
-app.get('/api/sessions/last', authenticateRole('teacher'), async (req, res) => {
+// 5B. Teacher: List Every Class Session Taken
+app.get('/api/sessions/history', authenticateRole('teacher'), async (req, res) => {
   try {
-    // Prefer the most recently ended class; fall back to the latest session if none ended yet
-    let sessionRes = await pool.query(
-      `SELECT * FROM sessions
-       WHERE teacher_id = $1 AND is_active = FALSE
-       ORDER BY created_at DESC
-       LIMIT 1`,
+    const totalRes = await pool.query(
+      `SELECT COUNT(*)::int AS total FROM users WHERE role IN ('student', 'member')`
+    );
+    const totalStudents = totalRes.rows[0]?.total || 0;
+
+    const sessionsRes = await pool.query(
+      `SELECT
+         s.session_id,
+         COALESCE(s.subject_name, s.title, 'General Lecture') AS subject,
+         s.created_at,
+         s.is_active,
+         COUNT(DISTINCT a.student_id)::int AS present_count
+       FROM sessions s
+       LEFT JOIN attendance_logs a ON s.session_id = a.session_id
+       WHERE s.teacher_id = $1
+       GROUP BY s.session_id
+       ORDER BY s.created_at DESC`,
       [req.user.id]
     );
 
-    if (sessionRes.rows.length === 0) {
-      sessionRes = await pool.query(
-        `SELECT * FROM sessions
-         WHERE teacher_id = $1
-         ORDER BY created_at DESC
-         LIMIT 1`,
-        [req.user.id]
-      );
-    }
+    const sessions = sessionsRes.rows.map((row) => ({
+      sessionId: row.session_id,
+      subject: row.subject,
+      createdAt: row.created_at,
+      isActive: row.is_active,
+      totalStudents,
+      presentCount: row.present_count,
+      absentCount: Math.max(totalStudents - row.present_count, 0),
+    }));
 
-    const lastSession = sessionRes.rows[0];
-    if (!lastSession) {
-      return res.json({ session: null });
+    res.json({ sessions });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 5C. Teacher: Detailed Present & Absent Records for a Specific Class Session
+app.get('/api/sessions/:sessionId/records', authenticateRole('teacher'), async (req, res) => {
+  const { sessionId } = req.params;
+  try {
+    const sessionRes = await pool.query(
+      `SELECT * FROM sessions WHERE session_id = $1 AND teacher_id = $2 LIMIT 1`,
+      [sessionId, req.user.id]
+    );
+    const session = sessionRes.rows[0];
+    if (!session) {
+      return res.status(404).json({ error: 'Class session not found.' });
     }
 
     const allStudentsRes = await pool.query(
@@ -405,7 +430,7 @@ app.get('/api/sessions/last', authenticateRole('teacher'), async (req, res) => {
        JOIN users u ON a.student_id = u.user_id
        WHERE a.session_id = $1
        ORDER BY a.scanned_at ASC`,
-      [lastSession.session_id]
+      [session.session_id]
     );
 
     const presentStudents = logsRes.rows;
@@ -414,10 +439,10 @@ app.get('/api/sessions/last', authenticateRole('teacher'), async (req, res) => {
 
     res.json({
       session: {
-        sessionId: lastSession.session_id,
-        subject: lastSession.subject_name || lastSession.title || 'General Lecture',
-        createdAt: lastSession.created_at,
-        isActive: lastSession.is_active,
+        sessionId: session.session_id,
+        subject: session.subject_name || session.title || 'General Lecture',
+        createdAt: session.created_at,
+        isActive: session.is_active,
       },
       totalStudents: allStudentsRes.rows.length,
       presentCount: presentStudents.length,
