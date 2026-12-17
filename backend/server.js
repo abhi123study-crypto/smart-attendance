@@ -62,6 +62,8 @@ async function ensureSchema() {
         created_at TIMESTAMPTZ DEFAULT NOW()
       );
 
+      ALTER TABLE meetings ADD COLUMN IF NOT EXISTS session_id UUID REFERENCES sessions(session_id) ON DELETE SET NULL;
+
       CREATE TABLE IF NOT EXISTS meeting_participants (
         id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
         meeting_id UUID REFERENCES meetings(meeting_id) ON DELETE CASCADE,
@@ -619,7 +621,7 @@ app.get('/api/teacher/attendance-report', authenticateRole('teacher'), async (re
 });
 
 // ==========================================
-// 8. CUSTOM WEBRTC VIDEO CONFERENCE (ADMIN LOBBY + UNIQUE KEY)
+// 8. CUSTOM WEBRTC VIDEO CONFERENCE + LIVE ATTENDANCE POPUP
 // ==========================================
 
 // 8A. Teacher: Create Video Class & Generate Unique Key
@@ -658,10 +660,15 @@ app.get('/api/meetings/active', authenticateRole('teacher'), async (req, res) =>
 app.post('/api/meetings/:code/end', authenticateRole('teacher'), async (req, res) => {
   const roomCode = req.params.code.toUpperCase();
   try {
-    await pool.query('UPDATE meetings SET is_active = FALSE WHERE room_code = $1 AND teacher_id = $2', [
-      roomCode,
-      req.user.id,
-    ]);
+    const meetingRes = await pool.query(
+      'UPDATE meetings SET is_active = FALSE WHERE room_code = $1 AND teacher_id = $2 RETURNING session_id',
+      [roomCode, req.user.id]
+    );
+    const linkedSessionId = meetingRes.rows[0]?.session_id;
+    if (linkedSessionId) {
+      await pool.query('UPDATE sessions SET is_active = FALSE WHERE session_id = $1', [linkedSessionId]);
+    }
+
     io.to(roomCode).emit('meeting-ended');
     io.in(roomCode).socketsLeave(roomCode);
     res.json({ message: 'Video class ended.' });
@@ -737,7 +744,7 @@ app.get('/api/meetings/:code/status', authenticateRole('student'), async (req, r
   }
 });
 
-// 8F. Teacher: List Waiting Requests & Approved Students
+// 8F. Teacher: List Waiting Requests, Approved Students & Attendance Marked Status
 app.get('/api/meetings/:code/participants', authenticateRole('teacher'), async (req, res) => {
   try {
     const meetingRes = await pool.query('SELECT * FROM meetings WHERE room_code = $1 AND teacher_id = $2', [
@@ -747,14 +754,18 @@ app.get('/api/meetings/:code/participants', authenticateRole('teacher'), async (
     if (meetingRes.rows.length === 0) {
       return res.status(404).json({ error: 'Meeting not found.' });
     }
+    const meeting = meetingRes.rows[0];
 
     const parts = await pool.query(
-      `SELECT u.user_id, u.full_name, u.roll_number, p.status
+      `SELECT u.user_id, u.full_name, u.roll_number, p.status,
+              CASE WHEN a.student_id IS NOT NULL THEN TRUE ELSE FALSE END AS attendance_marked
        FROM meeting_participants p
        JOIN users u ON p.student_id = u.user_id
+       LEFT JOIN attendance_logs a
+         ON a.session_id = $2 AND a.student_id = u.user_id
        WHERE p.meeting_id = $1
        ORDER BY p.updated_at DESC`,
-      [meetingRes.rows[0].meeting_id]
+      [meeting.meeting_id, meeting.session_id || null]
     );
     res.json({ participants: parts.rows });
   } catch (err) {
@@ -799,6 +810,118 @@ app.post('/api/meetings/:code/manage', authenticateRole('teacher'), async (req, 
     res.json({ message: `Student ${action}.` });
   } catch (err) {
     res.status(500).json({ error: err.message });
+  }
+});
+
+// 8H. Teacher: Send Timed Attendance Check Popup to All Students in Video Class
+app.post('/api/meetings/:code/attendance-popup', authenticateRole('teacher'), async (req, res) => {
+  const roomCode = req.params.code.toUpperCase();
+  const durationSec = Math.min(Math.max(Number(req.body.durationSeconds) || 90, 20), 300);
+
+  try {
+    const meetingRes = await pool.query(
+      'SELECT * FROM meetings WHERE room_code = $1 AND teacher_id = $2 AND is_active = TRUE',
+      [roomCode, req.user.id]
+    );
+    if (meetingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Active video class not found.' });
+    }
+    const meeting = meetingRes.rows[0];
+
+    let sessionId = meeting.session_id;
+    if (!sessionId) {
+      const secret = crypto.randomBytes(16).toString('hex');
+      const sessionRes = await pool.query(
+        `INSERT INTO sessions (teacher_id, title, subject_name, qr_secret, is_active)
+         VALUES ($1, $2, $2, $3, TRUE)
+         RETURNING session_id`,
+        [req.user.id, meeting.subject_name || 'Live Class', secret]
+      );
+      sessionId = sessionRes.rows[0].session_id;
+      await pool.query('UPDATE meetings SET session_id = $1 WHERE meeting_id = $2', [
+        sessionId,
+        meeting.meeting_id,
+      ]);
+    }
+
+    const expiresAt = Date.now() + durationSec * 1000;
+    const attendanceToken = jwt.sign(
+      { sessionId, roomCode, type: 'video_attendance' },
+      JWT_SECRET,
+      { expiresIn: `${durationSec}s` }
+    );
+
+    io.to(roomCode).emit('attendance-popup', {
+      sessionId,
+      roomCode,
+      subject: meeting.subject_name,
+      attendanceToken,
+      expiresAt,
+    });
+
+    res.json({
+      message: 'Attendance popup sent to all students in class.',
+      sessionId,
+      expiresAt,
+      durationSec,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 8I. Student: Tick & Submit Attendance From Video Conference Popup
+app.post('/api/meetings/:code/mark-attendance', authenticateRole('student'), async (req, res) => {
+  const roomCode = req.params.code.toUpperCase();
+  const { attendanceToken } = req.body;
+
+  if (!attendanceToken) {
+    return res.status(400).json({ error: 'Missing attendance popup token.' });
+  }
+
+  try {
+    const decoded = jwt.verify(attendanceToken, JWT_SECRET);
+    if (decoded.type !== 'video_attendance' || decoded.roomCode !== roomCode) {
+      return res.status(400).json({ error: 'Invalid attendance popup link.' });
+    }
+
+    const meetingRes = await pool.query('SELECT * FROM meetings WHERE room_code = $1 AND is_active = TRUE', [
+      roomCode,
+    ]);
+    if (meetingRes.rows.length === 0) {
+      return res.status(400).json({ error: 'Video class has already ended.' });
+    }
+
+    const partRes = await pool.query(
+      'SELECT status FROM meeting_participants WHERE meeting_id = $1 AND student_id = $2',
+      [meetingRes.rows[0].meeting_id, req.user.id]
+    );
+    if (partRes.rows[0]?.status !== 'approved') {
+      return res.status(403).json({ error: 'Only approved students in this class can mark attendance.' });
+    }
+
+    await pool.query(
+      `INSERT INTO attendance_logs (session_id, student_id)
+       VALUES ($1, $2)`,
+      [decoded.sessionId, req.user.id]
+    );
+
+    io.to(roomCode).emit('attendance-ticked', {
+      studentId: req.user.id,
+      studentName: req.user.name,
+      markedAt: new Date().toISOString(),
+    });
+    io.to(roomCode).emit('lobby-updated');
+
+    res.json({ message: `Attendance marked for ${req.user.name}!`, alreadyMarked: false });
+  } catch (err) {
+    if (err.name === 'TokenExpiredError') {
+      return res.status(400).json({ error: 'Attendance popup expired. Ask your teacher to resend.' });
+    }
+    if (err.code === '23505') {
+      return res.json({ message: 'Your attendance is already marked for this class!', alreadyMarked: true });
+    }
+    res.status(400).json({ error: err.message });
   }
 });
 
@@ -855,12 +978,14 @@ io.on('connection', (socket) => {
           handRaised: Boolean(s.handRaised),
           audioEnabled: s.audioEnabled !== false,
           videoEnabled: s.videoEnabled !== false,
+          isScreenSharing: Boolean(s.isScreenSharing),
         }));
 
       socket.roomCode = code;
       socket.handRaised = false;
       socket.audioEnabled = true;
       socket.videoEnabled = true;
+      socket.isScreenSharing = false;
       socket.join(code);
 
       socket.emit('existing-peers', { peers: existingPeers });
@@ -915,14 +1040,16 @@ io.on('connection', (socket) => {
     });
   });
 
-  socket.on('media-state', ({ audioEnabled, videoEnabled }) => {
+  socket.on('media-state', ({ audioEnabled, videoEnabled, isScreenSharing }) => {
     if (!socket.roomCode) return;
     socket.audioEnabled = audioEnabled;
     socket.videoEnabled = videoEnabled;
+    socket.isScreenSharing = Boolean(isScreenSharing);
     socket.to(socket.roomCode).emit('peer-media-updated', {
       socketId: socket.id,
       audioEnabled,
       videoEnabled,
+      isScreenSharing: Boolean(isScreenSharing),
     });
   });
 
