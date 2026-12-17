@@ -82,7 +82,6 @@ function VideoTile({
         </div>
       )}
 
-      {/* Teacher Admin: Remove Student Directly From Tile */}
       {canRemove && !compact && (
         <button
           type="button"
@@ -106,47 +105,19 @@ function VideoTile({
         </button>
       )}
 
-      {/* Badges (Screen Sharing / Hand Raised) */}
-      <div
-        style={{
-          position: 'absolute',
-          top: 10,
-          right: 10,
-          display: 'flex',
-          gap: 6,
-        }}
-      >
+      <div style={{ position: 'absolute', top: 10, right: 10, display: 'flex', gap: 6 }}>
         {isScreenSharing && (
-          <span
-            style={{
-              background: '#16a34a',
-              color: '#fff',
-              padding: '3px 9px',
-              borderRadius: 999,
-              fontSize: '0.72rem',
-              fontWeight: 700,
-            }}
-          >
+          <span style={{ background: '#16a34a', color: '#fff', padding: '3px 9px', borderRadius: 999, fontSize: '0.72rem', fontWeight: 700 }}>
             Sharing Screen
           </span>
         )}
         {handRaised && (
-          <span
-            style={{
-              background: '#facc15',
-              color: '#111827',
-              padding: '3px 9px',
-              borderRadius: 999,
-              fontSize: '0.72rem',
-              fontWeight: 700,
-            }}
-          >
+          <span style={{ background: '#facc15', color: '#111827', padding: '3px 9px', borderRadius: 999, fontSize: '0.72rem', fontWeight: 700 }}>
             ✋ Hand Raised
           </span>
         )}
       </div>
 
-      {/* Bottom Name & Mic Label */}
       <div
         style={{
           position: 'absolute',
@@ -172,16 +143,7 @@ function VideoTile({
           {name} {isLocal ? '(You)' : ''} {role === 'teacher' ? '• Host' : ''}
         </span>
         {!audioEnabled && (
-          <span
-            style={{
-              background: '#dc2626',
-              color: '#fff',
-              padding: '3px 8px',
-              borderRadius: 6,
-              fontSize: '0.7rem',
-              fontWeight: 700,
-            }}
-          >
+          <span style={{ background: '#dc2626', color: '#fff', padding: '3px 8px', borderRadius: 6, fontSize: '0.7rem', fontWeight: 700 }}>
             Muted
           </span>
         )}
@@ -198,14 +160,14 @@ export default function VideoConference({ apiUrl, token, user }) {
   const [subject, setSubject] = useState('');
   const [roomCodeInput, setRoomCodeInput] = useState('');
   const [activeRoom, setActiveRoom] = useState(null);
-  const [studentStatus, setStudentStatus] = useState(null); // pending | approved | rejected | removed | ended
+  const [studentStatus, setStudentStatus] = useState(null);
   const [participants, setParticipants] = useState([]);
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
   const [mediaNotice, setMediaNotice] = useState('');
 
-  // Fullscreen vs Floating Popup Minimize Mode
+  // Fullscreen vs Minimized Floating Popup
   const [isMinimized, setIsMinimized] = useState(false);
   const [sidePanel, setSidePanel] = useState(null); // null | 'lobby' | 'chat'
 
@@ -220,13 +182,12 @@ export default function VideoConference({ apiUrl, token, user }) {
   const [chatMessages, setChatMessages] = useState([]);
   const [chatInput, setChatInput] = useState('');
 
-  // Live Attendance Popup State
+  // Live Attendance Notification State (near Mic button)
   const [attendancePopup, setAttendancePopup] = useState(null); // { attendanceToken, subject, expiresAt }
   const [attendanceSecondsLeft, setAttendanceSecondsLeft] = useState(0);
-  const [attendanceChecked, setAttendanceChecked] = useState(false);
   const [attendanceSubmitting, setAttendanceSubmitting] = useState(false);
-  const [attendanceResult, setAttendanceResult] = useState('');
-  const [teacherAttendanceToast, setTeacherAttendanceToast] = useState('');
+  const [attendanceDoneMsg, setAttendanceDoneMsg] = useState('');
+  const [teacherToast, setTeacherToast] = useState('');
   const [sendingAttendance, setSendingAttendance] = useState(false);
 
   const socketRef = useRef(null);
@@ -248,14 +209,10 @@ export default function VideoConference({ apiUrl, token, user }) {
     videoEnabledRef.current = videoEnabled;
   }, [videoEnabled]);
 
-  // Open full screen automatically whenever call starts
   useEffect(() => {
-    if (isInCall) {
-      setIsMinimized(false);
-    }
+    if (isInCall) setIsMinimized(false);
   }, [isInCall]);
 
-  // Lock page scroll while in full-screen call
   useEffect(() => {
     if (isInCall && !isMinimized) {
       const prev = document.body.style.overflow;
@@ -266,15 +223,12 @@ export default function VideoConference({ apiUrl, token, user }) {
     }
   }, [isInCall, isMinimized]);
 
-  // Countdown timer for Student Attendance Popup
   useEffect(() => {
     if (!attendancePopup?.expiresAt) return;
     const tick = () => {
       const left = Math.max(0, Math.ceil((attendancePopup.expiresAt - Date.now()) / 1000));
       setAttendanceSecondsLeft(left);
-      if (left <= 0) {
-        setAttendancePopup(null);
-      }
+      if (left <= 0) setAttendancePopup(null);
     };
     tick();
     const interval = setInterval(tick, 1000);
@@ -311,7 +265,6 @@ export default function VideoConference({ apiUrl, token, user }) {
     setAttendancePopup(null);
   };
 
-  // Teacher: Auto-resume active meeting if already running
   useEffect(() => {
     if (!isTeacher) return;
     fetch(`${apiUrl}/api/meetings/active`, {
@@ -344,7 +297,6 @@ export default function VideoConference({ apiUrl, token, user }) {
     return () => clearInterval(interval);
   }, [isTeacher, activeRoom?.room_code]);
 
-  // Student: Poll approval status
   useEffect(() => {
     if (isTeacher || !activeRoom?.room_code) return;
     if (['rejected', 'removed', 'ended'].includes(studentStatus)) return;
@@ -357,9 +309,7 @@ export default function VideoConference({ apiUrl, token, user }) {
         const data = await res.json();
         if (res.ok && data.status) {
           setStudentStatus(data.status);
-          if (data.status === 'removed' || data.status === 'ended') {
-            cleanupCall();
-          }
+          if (data.status === 'removed' || data.status === 'ended') cleanupCall();
         }
       } catch {
         // Ignore transient network errors
@@ -368,7 +318,6 @@ export default function VideoConference({ apiUrl, token, user }) {
     return () => clearInterval(interval);
   }, [isTeacher, activeRoom?.room_code, studentStatus, apiUrl, token]);
 
-  // Helper: Attach current outgoing tracks (supports active screen share for late joiners)
   const attachCurrentTracks = (pc) => {
     const camStream = localStreamRef.current;
     const activeScreenTrack = screenTrackRef.current;
@@ -377,29 +326,20 @@ export default function VideoConference({ apiUrl, token, user }) {
     const audioTrack = camStream?.getAudioTracks()[0] || null;
     const videoTrack = activeScreenTrack || camStream?.getVideoTracks()[0] || null;
 
-    if (audioTrack) {
-      pc.addTrack(audioTrack, camStream);
-    } else {
-      pc.addTransceiver('audio', { direction: 'recvonly' });
-    }
+    if (audioTrack) pc.addTrack(audioTrack, camStream);
+    else pc.addTransceiver('audio', { direction: 'recvonly' });
 
-    if (videoTrack) {
-      pc.addTrack(videoTrack, activeScreenTrack ? activeScreenStream : camStream);
-    } else {
-      pc.addTransceiver('video', { direction: 'recvonly' });
-    }
+    if (videoTrack) pc.addTrack(videoTrack, activeScreenTrack ? activeScreenStream : camStream);
+    else pc.addTransceiver('video', { direction: 'recvonly' });
   };
 
-  // Connect WebRTC + Socket.IO once in call
   useEffect(() => {
     if (!isInCall || !activeRoom?.room_code) return;
 
     let cancelled = false;
 
     const createPeerConnection = (remoteSocketId, remoteUser, socket) => {
-      if (peersRef.current[remoteSocketId]) {
-        peersRef.current[remoteSocketId].close();
-      }
+      if (peersRef.current[remoteSocketId]) peersRef.current[remoteSocketId].close();
 
       const pc = new RTCPeerConnection(ICE_SERVERS);
       peersRef.current[remoteSocketId] = pc;
@@ -409,10 +349,7 @@ export default function VideoConference({ apiUrl, token, user }) {
 
       pc.onicecandidate = (event) => {
         if (event.candidate) {
-          socket.emit('webrtc-ice-candidate', {
-            to: remoteSocketId,
-            candidate: event.candidate,
-          });
+          socket.emit('webrtc-ice-candidate', { to: remoteSocketId, candidate: event.candidate });
         }
       };
 
@@ -499,9 +436,7 @@ export default function VideoConference({ apiUrl, token, user }) {
         socket.emit('join-room', { roomCode: activeRoom.room_code });
       });
 
-      socket.on('room-error', ({ error: msg }) => {
-        setError(msg || 'Could not join video room.');
-      });
+      socket.on('room-error', ({ error: msg }) => setError(msg || 'Could not join video room.'));
 
       socket.on('lobby-updated', () => {
         if (isTeacher) fetchParticipants(activeRoom.room_code);
@@ -522,10 +457,7 @@ export default function VideoConference({ apiUrl, token, user }) {
 
         for (const peer of peers) {
           const pc = createPeerConnection(peer.socketId, peer.user, socket);
-          const offer = await pc.createOffer({
-            offerToReceiveAudio: true,
-            offerToReceiveVideo: true,
-          });
+          const offer = await pc.createOffer({ offerToReceiveAudio: true, offerToReceiveVideo: true });
           await pc.setLocalDescription(offer);
           socket.emit('webrtc-offer', { to: peer.socketId, offer });
         }
@@ -590,9 +522,7 @@ export default function VideoConference({ apiUrl, token, user }) {
         setRemotePeers((prev) => prev.filter((p) => p.socketId !== socketId));
       });
 
-      socket.on('chat-message', (msg) => {
-        setChatMessages((prev) => [...prev, msg]);
-      });
+      socket.on('chat-message', (msg) => setChatMessages((prev) => [...prev, msg]));
 
       socket.on('peer-hand-updated', ({ socketId, raised }) => {
         setRemotePeers((prev) =>
@@ -621,21 +551,19 @@ export default function VideoConference({ apiUrl, token, user }) {
         });
       });
 
-      // Student receives live Attendance Check Popup from Teacher
+      // Student receives clickable Attendance notification near Mic
       socket.on('attendance-popup', (payload) => {
         if (!isTeacher) {
           setAttendancePopup(payload);
-          setAttendanceChecked(false);
-          setAttendanceResult('');
+          setAttendanceDoneMsg('');
         }
       });
 
-      // Teacher sees live confirmation when a student ticks attendance
       socket.on('attendance-ticked', ({ studentName }) => {
         if (isTeacher) {
-          setTeacherAttendanceToast(`✓ ${studentName} marked attendance!`);
+          setTeacherToast(`✓ ${studentName} marked attendance!`);
           fetchParticipants(activeRoom.room_code);
-          setTimeout(() => setTeacherAttendanceToast(''), 4000);
+          setTimeout(() => setTeacherToast(''), 4000);
         }
       });
 
@@ -659,7 +587,6 @@ export default function VideoConference({ apiUrl, token, user }) {
     };
   }, [isInCall, activeRoom?.room_code]);
 
-  // Swap outgoing video track on all peer connections (renegotiates if peer had no video sender)
   const swapVideoTrackForAllPeers = async (newTrack, newStream) => {
     const socket = socketRef.current;
     for (const [remoteSocketId, pc] of Object.entries(peersRef.current)) {
@@ -673,9 +600,7 @@ export default function VideoConference({ apiUrl, token, user }) {
             Boolean(newTrack) &&
             (videoTransceiver.direction === 'recvonly' || videoTransceiver.direction === 'inactive');
 
-          if (needsRenegotiation) {
-            videoTransceiver.direction = 'sendrecv';
-          }
+          if (needsRenegotiation) videoTransceiver.direction = 'sendrecv';
           await videoTransceiver.sender.replaceTrack(newTrack || null);
 
           if (needsRenegotiation && socket) {
@@ -725,17 +650,12 @@ export default function VideoConference({ apiUrl, token, user }) {
       await stopScreenShare();
       return;
     }
-
     if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
-      setMediaNotice('Screen sharing is only supported on laptop/desktop browsers (Chrome, Edge, Firefox).');
+      setMediaNotice('Screen sharing is supported on laptop/desktop browsers (Chrome, Edge, Firefox).');
       return;
     }
-
     try {
-      const displayStream = await navigator.mediaDevices.getDisplayMedia({
-        video: { cursor: 'always' },
-        audio: false,
-      });
+      const displayStream = await navigator.mediaDevices.getDisplayMedia({ video: { cursor: 'always' }, audio: false });
       const screenTrack = displayStream.getVideoTracks()[0];
       if (!screenTrack) return;
 
@@ -753,13 +673,9 @@ export default function VideoConference({ apiUrl, token, user }) {
         isScreenSharing: true,
       });
 
-      screenTrack.onended = () => {
-        stopScreenShare();
-      };
+      screenTrack.onended = () => stopScreenShare();
     } catch (err) {
-      if (err?.name !== 'NotAllowedError') {
-        setMediaNotice(`Could not share screen: ${err.message}`);
-      }
+      if (err?.name !== 'NotAllowedError') setMediaNotice(`Could not share screen: ${err.message}`);
     }
   };
 
@@ -772,11 +688,7 @@ export default function VideoConference({ apiUrl, token, user }) {
     const next = !audioEnabled;
     audioTrack.enabled = next;
     setAudioEnabled(next);
-    socketRef.current?.emit('media-state', {
-      audioEnabled: next,
-      videoEnabled,
-      isScreenSharing,
-    });
+    socketRef.current?.emit('media-state', { audioEnabled: next, videoEnabled, isScreenSharing });
   };
 
   const toggleCamera = () => {
@@ -788,11 +700,7 @@ export default function VideoConference({ apiUrl, token, user }) {
     const next = !videoEnabled;
     videoTrack.enabled = next;
     setVideoEnabled(next);
-    socketRef.current?.emit('media-state', {
-      audioEnabled,
-      videoEnabled: next,
-      isScreenSharing,
-    });
+    socketRef.current?.emit('media-state', { audioEnabled, videoEnabled: next, isScreenSharing });
   };
 
   const toggleHand = () => {
@@ -803,11 +711,12 @@ export default function VideoConference({ apiUrl, token, user }) {
 
   const muteAllStudents = () => {
     socketRef.current?.emit('teacher-mute-all');
-    setTeacherAttendanceToast('Muted all students.');
-    setTimeout(() => setTeacherAttendanceToast(''), 2500);
+    setTeacherToast('Muted all students.');
+    setTimeout(() => setTeacherToast(''), 2500);
   };
 
-  const sendAttendancePopup = async () => {
+  // Teacher: Click "Take Attendance" near Mic/Raise Hand
+  const sendAttendanceNotification = async () => {
     if (!activeRoom?.room_code) return;
     setSendingAttendance(true);
     try {
@@ -817,9 +726,9 @@ export default function VideoConference({ apiUrl, token, user }) {
         body: JSON.stringify({ durationSeconds: 90 }),
       });
       const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Could not send attendance popup');
-      setTeacherAttendanceToast('Attendance popup sent to all students (valid 90s)!');
-      setTimeout(() => setTeacherAttendanceToast(''), 4500);
+      if (!res.ok) throw new Error(data.error || 'Could not send attendance notification');
+      setTeacherToast('Attendance notification sent to all students (valid 90s)!');
+      setTimeout(() => setTeacherToast(''), 4500);
     } catch (err) {
       setError(err.message);
     } finally {
@@ -827,9 +736,9 @@ export default function VideoConference({ apiUrl, token, user }) {
     }
   };
 
-  const submitStudentAttendance = async (e) => {
-    e.preventDefault();
-    if (!attendanceChecked || !attendancePopup?.attendanceToken) return;
+  // Student: One-click Attendance Notification near Mic
+  const handleStudentClickAttendance = async () => {
+    if (!attendancePopup?.attendanceToken || attendanceSubmitting) return;
     setAttendanceSubmitting(true);
     try {
       const res = await fetch(`${apiUrl}/api/meetings/${activeRoom.room_code}/mark-attendance`, {
@@ -839,13 +748,11 @@ export default function VideoConference({ apiUrl, token, user }) {
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.error || 'Failed to mark attendance');
-      setAttendanceResult(data.message || 'Attendance marked!');
-      setTimeout(() => {
-        setAttendancePopup(null);
-        setAttendanceResult('');
-      }, 1800);
+      setAttendanceDoneMsg(data.message || 'Attendance marked!');
+      setAttendancePopup(null);
+      setTimeout(() => setAttendanceDoneMsg(''), 4000);
     } catch (err) {
-      setAttendanceResult(`Error: ${err.message}`);
+      setMediaNotice(err.message);
     } finally {
       setAttendanceSubmitting(false);
     }
@@ -948,7 +855,6 @@ export default function VideoConference({ apiUrl, token, user }) {
   const attendanceMarkedCount = approvedList.filter((p) => p.attendance_marked).length;
   const localDisplayStream = isScreenSharing && screenStream ? screenStream : localStream;
 
-  // Choose primary video stream to preview inside minimized floating popup
   const primaryRemote =
     remotePeers.find((p) => p.isScreenSharing) ||
     remotePeers.find((p) => p.user?.role === 'teacher') ||
@@ -966,7 +872,6 @@ export default function VideoConference({ apiUrl, token, user }) {
         </div>
       )}
 
-      {/* TEACHER: START CLASS FORM */}
       {isTeacher && !activeRoom && (
         <form onSubmit={startClass} style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <input
@@ -979,66 +884,38 @@ export default function VideoConference({ apiUrl, token, user }) {
           <button
             type="submit"
             disabled={loading}
-            style={{
-              padding: '11px 18px',
-              borderRadius: 8,
-              border: 'none',
-              background: '#2563eb',
-              color: '#fff',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
+            style={{ padding: '11px 18px', borderRadius: 8, border: 'none', background: '#2563eb', color: '#fff', fontWeight: 700, cursor: 'pointer' }}
           >
             {loading ? 'Starting...' : 'Start Video Class & Generate Key'}
           </button>
         </form>
       )}
 
-      {/* STUDENT: ENTER UNIQUE KEY FORM */}
       {!isTeacher && !activeRoom && (
         <form onSubmit={requestJoin} style={{ display: 'flex', gap: 10, flexWrap: 'wrap' }}>
           <input
-            placeholder="Enter Unique Class Key (e.g. CLS-D4A81D)"
+            placeholder="Enter Unique Class Key (e.g. CLS-DFB57E)"
             value={roomCodeInput}
             onChange={(e) => setRoomCodeInput(e.target.value.toUpperCase())}
             required
-            style={{
-              flex: '1 1 240px',
-              padding: '11px 14px',
-              borderRadius: 8,
-              border: '1px solid #d1d5db',
-              textTransform: 'uppercase',
-            }}
+            style={{ flex: '1 1 240px', padding: '11px 14px', borderRadius: 8, border: '1px solid #d1d5db', textTransform: 'uppercase' }}
           />
           <button
             type="submit"
             disabled={loading}
-            style={{
-              padding: '11px 18px',
-              borderRadius: 8,
-              border: 'none',
-              background: '#2563eb',
-              color: '#fff',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
+            style={{ padding: '11px 18px', borderRadius: 8, border: 'none', background: '#2563eb', color: '#fff', fontWeight: 700, cursor: 'pointer' }}
           >
             {loading ? 'Sending...' : 'Request to Join'}
           </button>
         </form>
       )}
 
-      {/* STUDENT: WAITING ROOM / REJECTED / REMOVED / ENDED */}
       {!isTeacher && activeRoom && studentStatus === 'pending' && (
         <div style={{ padding: 16, background: '#fefce8', border: '1px solid #fde047', borderRadius: 10 }}>
           <p style={{ margin: '0 0 8px' }}>
             Waiting for teacher to accept your request for <strong>{activeRoom.subject_name}</strong> ({activeRoom.room_code})...
           </p>
-          <button
-            type="button"
-            onClick={leaveCallStudent}
-            style={{ padding: '6px 12px', borderRadius: 6, border: '1px solid #d1d5db', background: '#fff', cursor: 'pointer' }}
-          >
+          <button type="button" onClick={leaveCallStudent} style={{ padding: '6px 12px', borderRadius: 6, border: '1px solid #d1d5db', background: '#fff', cursor: 'pointer' }}>
             Cancel
           </button>
         </div>
@@ -1051,17 +928,12 @@ export default function VideoConference({ apiUrl, token, user }) {
             {studentStatus === 'removed' && 'You were removed from the class by the teacher.'}
             {studentStatus === 'ended' && 'This video class has ended.'}
           </p>
-          <button
-            type="button"
-            onClick={leaveCallStudent}
-            style={{ padding: '7px 14px', borderRadius: 6, border: 'none', background: '#2563eb', color: '#fff', fontWeight: 600, cursor: 'pointer' }}
-          >
+          <button type="button" onClick={leaveCallStudent} style={{ padding: '7px 14px', borderRadius: 6, border: 'none', background: '#2563eb', color: '#fff', fontWeight: 600, cursor: 'pointer' }}>
             Enter Another Class Key
           </button>
         </div>
       )}
 
-      {/* IN-PAGE STATUS CARD WHEN MINIMIZED TO FLOATING POPUP */}
       {isInCall && isMinimized && (
         <div
           style={{
@@ -1078,7 +950,7 @@ export default function VideoConference({ apiUrl, token, user }) {
         >
           <div>
             <div style={{ fontWeight: 800, color: '#1e3a8a' }}>
-              Live Class Running in Minimized Popup — {activeRoom.subject_name}
+              Live Class Minimized — {activeRoom.subject_name}
             </div>
             <div style={{ fontSize: '0.85rem', color: '#3b82f6', marginTop: 2 }}>
               Key: <strong>{activeRoom.room_code}</strong> • {remotePeers.length + 1} connected
@@ -1087,15 +959,7 @@ export default function VideoConference({ apiUrl, token, user }) {
           <button
             type="button"
             onClick={() => setIsMinimized(false)}
-            style={{
-              padding: '9px 16px',
-              borderRadius: 8,
-              border: 'none',
-              background: '#2563eb',
-              color: '#fff',
-              fontWeight: 700,
-              cursor: 'pointer',
-            }}
+            style={{ padding: '9px 16px', borderRadius: 8, border: 'none', background: '#2563eb', color: '#fff', fontWeight: 700, cursor: 'pointer' }}
           >
             ⤢ Return to Full Screen
           </button>
@@ -1103,7 +967,7 @@ export default function VideoConference({ apiUrl, token, user }) {
       )}
 
       {/* =====================================================================
-          FULL-SCREEN VIDEO CONFERENCE OVERLAY (COVERS ENTIRE SCREEN)
+          FULL-SCREEN VIDEO CONFERENCE OVERLAY
          ===================================================================== */}
       {isInCall && !isMinimized && (
         <div
@@ -1133,28 +997,10 @@ export default function VideoConference({ apiUrl, token, user }) {
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
-              <span
-                style={{
-                  width: 10,
-                  height: 10,
-                  borderRadius: '50%',
-                  background: '#ef4444',
-                  display: 'inline-block',
-                }}
-              />
+              <span style={{ width: 10, height: 10, borderRadius: '50%', background: '#ef4444', display: 'inline-block' }} />
               <strong style={{ fontSize: '1rem' }}>{activeRoom.subject_name}</strong>
 
-              <code
-                style={{
-                  background: '#1e3a8a',
-                  color: '#dbeafe',
-                  padding: '4px 10px',
-                  borderRadius: 6,
-                  fontWeight: 800,
-                  letterSpacing: '0.05em',
-                  fontSize: '0.88rem',
-                }}
-              >
+              <code style={{ background: '#1e3a8a', color: '#dbeafe', padding: '4px 10px', borderRadius: 6, fontWeight: 800, letterSpacing: '0.05em', fontSize: '0.88rem' }}>
                 {activeRoom.room_code}
               </code>
 
@@ -1177,25 +1023,14 @@ export default function VideoConference({ apiUrl, token, user }) {
                 </button>
               )}
 
-              <span style={{ fontSize: '0.82rem', color: '#94a3b8' }}>
-                • {remotePeers.length + 1} in call
-              </span>
+              <span style={{ fontSize: '0.82rem', color: '#94a3b8' }}>• {remotePeers.length + 1} in call</span>
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
               <button
                 type="button"
                 onClick={() => setIsMinimized(true)}
-                style={{
-                  padding: '7px 12px',
-                  borderRadius: 8,
-                  border: '1px solid #475569',
-                  background: '#1e293b',
-                  color: '#fff',
-                  fontWeight: 600,
-                  fontSize: '0.82rem',
-                  cursor: 'pointer',
-                }}
+                style={{ padding: '7px 12px', borderRadius: 8, border: '1px solid #475569', background: '#1e293b', color: '#fff', fontWeight: 600, fontSize: '0.82rem', cursor: 'pointer' }}
               >
                 🗕 Minimize Popup
               </button>
@@ -1204,16 +1039,7 @@ export default function VideoConference({ apiUrl, token, user }) {
                 <button
                   type="button"
                   onClick={endClass}
-                  style={{
-                    padding: '7px 14px',
-                    borderRadius: 8,
-                    border: 'none',
-                    background: '#dc2626',
-                    color: '#fff',
-                    fontWeight: 700,
-                    fontSize: '0.82rem',
-                    cursor: 'pointer',
-                  }}
+                  style={{ padding: '7px 14px', borderRadius: 8, border: 'none', background: '#dc2626', color: '#fff', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer' }}
                 >
                   End Class
                 </button>
@@ -1221,16 +1047,7 @@ export default function VideoConference({ apiUrl, token, user }) {
                 <button
                   type="button"
                   onClick={leaveCallStudent}
-                  style={{
-                    padding: '7px 14px',
-                    borderRadius: 8,
-                    border: 'none',
-                    background: '#dc2626',
-                    color: '#fff',
-                    fontWeight: 700,
-                    fontSize: '0.82rem',
-                    cursor: 'pointer',
-                  }}
+                  style={{ padding: '7px 14px', borderRadius: 8, border: 'none', background: '#dc2626', color: '#fff', fontWeight: 700, fontSize: '0.82rem', cursor: 'pointer' }}
                 >
                   Leave
                 </button>
@@ -1238,25 +1055,23 @@ export default function VideoConference({ apiUrl, token, user }) {
             </div>
           </div>
 
-          {/* NOTICES / TOASTS */}
-          {(mediaNotice || teacherAttendanceToast) && (
+          {(mediaNotice || teacherToast || attendanceDoneMsg) && (
             <div
               style={{
                 padding: '8px 18px',
-                background: teacherAttendanceToast ? '#14532d' : '#1e3a8a',
+                background: teacherToast || attendanceDoneMsg ? '#14532d' : '#1e3a8a',
                 color: '#fff',
                 fontSize: '0.86rem',
                 fontWeight: 600,
                 textAlign: 'center',
               }}
             >
-              {teacherAttendanceToast || mediaNotice}
+              {attendanceDoneMsg || teacherToast || mediaNotice}
             </div>
           )}
 
-          {/* MAIN FULL-HEIGHT STAGE + OPTIONAL SIDE DRAWER */}
+          {/* VIDEO GRID + OPTIONAL SIDE DRAWER */}
           <div style={{ flex: 1, display: 'flex', overflow: 'hidden', minHeight: 0 }}>
-            {/* Video Grid */}
             <div
               style={{
                 flex: 1,
@@ -1304,7 +1119,6 @@ export default function VideoConference({ apiUrl, token, user }) {
               ))}
             </div>
 
-            {/* TEACHER ADMIN LOBBY & ATTENDANCE DRAWER */}
             {isTeacher && sidePanel === 'lobby' && (
               <div
                 style={{
@@ -1319,30 +1133,16 @@ export default function VideoConference({ apiUrl, token, user }) {
                 }}
               >
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
-                  <strong>Admin Controls ({approvedList.length}/60)</strong>
-                  <button
-                    type="button"
-                    onClick={() => setSidePanel(null)}
-                    style={{ background: 'none', border: 'none', color: '#94a3b8', fontSize: '1.1rem', cursor: 'pointer' }}
-                  >
+                  <strong>Admin Lobby ({approvedList.length}/60)</strong>
+                  <button type="button" onClick={() => setSidePanel(null)} style={{ background: 'none', border: 'none', color: '#94a3b8', fontSize: '1.1rem', cursor: 'pointer' }}>
                     ✕
                   </button>
                 </div>
 
-                <div
-                  style={{
-                    background: '#1e293b',
-                    padding: '10px 12px',
-                    borderRadius: 10,
-                    marginBottom: 14,
-                    fontSize: '0.84rem',
-                  }}
-                >
-                  <div>
-                    Waiting Requests: <strong>{pendingList.length}</strong>
-                  </div>
+                <div style={{ background: '#1e293b', padding: '10px 12px', borderRadius: 10, marginBottom: 14, fontSize: '0.84rem' }}>
+                  <div>Waiting Requests: <strong>{pendingList.length}</strong></div>
                   <div style={{ color: '#4ade80', marginTop: 4 }}>
-                    Attendance Ticked: <strong>{attendanceMarkedCount} / {approvedList.length}</strong>
+                    Attendance Marked: <strong>{attendanceMarkedCount} / {approvedList.length}</strong>
                   </div>
                 </div>
 
@@ -1352,33 +1152,14 @@ export default function VideoConference({ apiUrl, token, user }) {
                       WAITING TO JOIN ({pendingList.length})
                     </div>
                     {pendingList.map((p) => (
-                      <div
-                        key={p.user_id}
-                        style={{
-                          background: '#1e293b',
-                          border: '1px solid #ca8a04',
-                          borderRadius: 10,
-                          padding: 10,
-                          marginBottom: 8,
-                        }}
-                      >
+                      <div key={p.user_id} style={{ background: '#1e293b', border: '1px solid #ca8a04', borderRadius: 10, padding: 10, marginBottom: 8 }}>
                         <div style={{ fontWeight: 700, fontSize: '0.88rem' }}>{p.full_name}</div>
-                        <div style={{ fontSize: '0.76rem', color: '#94a3b8', marginBottom: 8 }}>
-                          Roll: {p.roll_number || 'N/A'}
-                        </div>
+                        <div style={{ fontSize: '0.76rem', color: '#94a3b8', marginBottom: 8 }}>Roll: {p.roll_number || 'N/A'}</div>
                         <div style={{ display: 'flex', gap: 6 }}>
-                          <button
-                            type="button"
-                            onClick={() => manageStudent(p.user_id, 'approved')}
-                            style={{ flex: 1, padding: '6px', borderRadius: 6, border: 'none', background: '#16a34a', color: '#fff', fontWeight: 700, cursor: 'pointer' }}
-                          >
+                          <button type="button" onClick={() => manageStudent(p.user_id, 'approved')} style={{ flex: 1, padding: 6, borderRadius: 6, border: 'none', background: '#16a34a', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
                             Accept
                           </button>
-                          <button
-                            type="button"
-                            onClick={() => manageStudent(p.user_id, 'rejected')}
-                            style={{ flex: 1, padding: '6px', borderRadius: 6, border: 'none', background: '#dc2626', color: '#fff', fontWeight: 700, cursor: 'pointer' }}
-                          >
+                          <button type="button" onClick={() => manageStudent(p.user_id, 'rejected')} style={{ flex: 1, padding: 6, borderRadius: 6, border: 'none', background: '#dc2626', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
                             Reject
                           </button>
                         </div>
@@ -1395,39 +1176,14 @@ export default function VideoConference({ apiUrl, token, user }) {
                     <p style={{ color: '#64748b', fontSize: '0.84rem' }}>No students approved yet.</p>
                   ) : (
                     approvedList.map((p) => (
-                      <div
-                        key={p.user_id}
-                        style={{
-                          background: '#1e293b',
-                          borderRadius: 10,
-                          padding: 10,
-                          marginBottom: 8,
-                          display: 'flex',
-                          justifyContent: 'space-between',
-                          alignItems: 'center',
-                          gap: 8,
-                        }}
-                      >
+                      <div key={p.user_id} style={{ background: '#1e293b', borderRadius: 10, padding: 10, marginBottom: 8, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 8 }}>
                         <div>
                           <div style={{ fontWeight: 700, fontSize: '0.86rem' }}>{p.full_name}</div>
                           <div style={{ fontSize: '0.74rem', color: p.attendance_marked ? '#4ade80' : '#94a3b8' }}>
-                            {p.roll_number || 'N/A'} • {p.attendance_marked ? '✓ Present' : 'Not ticked yet'}
+                            {p.roll_number || 'N/A'} • {p.attendance_marked ? '✓ Present' : 'Not marked yet'}
                           </div>
                         </div>
-                        <button
-                          type="button"
-                          onClick={() => manageStudent(p.user_id, 'removed')}
-                          style={{
-                            padding: '5px 10px',
-                            borderRadius: 6,
-                            border: 'none',
-                            background: '#dc2626',
-                            color: '#fff',
-                            fontSize: '0.75rem',
-                            fontWeight: 700,
-                            cursor: 'pointer',
-                          }}
-                        >
+                        <button type="button" onClick={() => manageStudent(p.user_id, 'removed')} style={{ padding: '5px 10px', borderRadius: 6, border: 'none', background: '#dc2626', color: '#fff', fontSize: '0.75rem', fontWeight: 700, cursor: 'pointer' }}>
                           Remove
                         </button>
                       </div>
@@ -1437,49 +1193,22 @@ export default function VideoConference({ apiUrl, token, user }) {
               </div>
             )}
 
-            {/* LIVE CHAT DRAWER */}
             {sidePanel === 'chat' && (
-              <div
-                style={{
-                  width: 310,
-                  maxWidth: '88vw',
-                  background: '#111827',
-                  borderLeft: '1px solid #1f2937',
-                  padding: 14,
-                  display: 'flex',
-                  flexDirection: 'column',
-                }}
-              >
+              <div style={{ width: 310, maxWidth: '88vw', background: '#111827', borderLeft: '1px solid #1f2937', padding: 14, display: 'flex', flexDirection: 'column' }}>
                 <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
                   <strong>Class Chat</strong>
-                  <button
-                    type="button"
-                    onClick={() => setSidePanel(null)}
-                    style={{ background: 'none', border: 'none', color: '#94a3b8', fontSize: '1.1rem', cursor: 'pointer' }}
-                  >
+                  <button type="button" onClick={() => setSidePanel(null)} style={{ background: 'none', border: 'none', color: '#94a3b8', fontSize: '1.1rem', cursor: 'pointer' }}>
                     ✕
                   </button>
                 </div>
-
                 <div style={{ flex: 1, overflowY: 'auto', marginBottom: 10 }}>
                   {chatMessages.length === 0 ? (
                     <p style={{ color: '#64748b', fontSize: '0.85rem' }}>No messages yet.</p>
                   ) : (
                     chatMessages.map((m) => (
-                      <div
-                        key={m.id}
-                        style={{
-                          background: '#1e293b',
-                          padding: '8px 10px',
-                          borderRadius: 8,
-                          marginBottom: 8,
-                          fontSize: '0.85rem',
-                        }}
-                      >
+                      <div key={m.id} style={{ background: '#1e293b', padding: '8px 10px', borderRadius: 8, marginBottom: 8, fontSize: '0.85rem' }}>
                         <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '0.74rem', color: '#93c5fd' }}>
-                          <strong>
-                            {m.senderName} {m.role === 'teacher' ? '(Host)' : ''}
-                          </strong>
+                          <strong>{m.senderName} {m.role === 'teacher' ? '(Host)' : ''}</strong>
                           <span style={{ color: '#94a3b8' }}>{m.timestamp}</span>
                         </div>
                         <div style={{ marginTop: 3, color: '#f8fafc' }}>{m.text}</div>
@@ -1487,34 +1216,14 @@ export default function VideoConference({ apiUrl, token, user }) {
                     ))
                   )}
                 </div>
-
                 <form onSubmit={sendChat} style={{ display: 'flex', gap: 6 }}>
                   <input
                     value={chatInput}
                     onChange={(e) => setChatInput(e.target.value)}
                     placeholder="Type a message..."
-                    style={{
-                      flex: 1,
-                      padding: '8px 10px',
-                      borderRadius: 8,
-                      border: '1px solid #334155',
-                      background: '#1e293b',
-                      color: '#fff',
-                      fontSize: '0.85rem',
-                    }}
+                    style={{ flex: 1, padding: '8px 10px', borderRadius: 8, border: '1px solid #334155', background: '#1e293b', color: '#fff', fontSize: '0.85rem' }}
                   />
-                  <button
-                    type="submit"
-                    style={{
-                      padding: '8px 12px',
-                      borderRadius: 8,
-                      border: 'none',
-                      background: '#2563eb',
-                      color: '#fff',
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                    }}
-                  >
+                  <button type="submit" style={{ padding: '8px 12px', borderRadius: 8, border: 'none', background: '#2563eb', color: '#fff', fontWeight: 700, cursor: 'pointer' }}>
                     Send
                   </button>
                 </form>
@@ -1522,9 +1231,10 @@ export default function VideoConference({ apiUrl, token, user }) {
             )}
           </div>
 
-          {/* BOTTOM CONTROL BAR */}
+          {/* BOTTOM CONTROL BAR (WITH TAKE ATTENDANCE & STUDENT NOTIFICATION NEAR MIC) */}
           <div
             style={{
+              position: 'relative',
               display: 'flex',
               justifyContent: 'center',
               alignItems: 'center',
@@ -1535,43 +1245,59 @@ export default function VideoConference({ apiUrl, token, user }) {
               borderTop: '1px solid #1f2937',
             }}
           >
-            <button
-              type="button"
-              onClick={toggleMic}
-              style={controlBtnStyle(audioEnabled ? '#334155' : '#dc2626')}
-            >
+            <button type="button" onClick={toggleMic} style={controlBtnStyle(audioEnabled ? '#334155' : '#dc2626')}>
               {audioEnabled ? '🎤 Mute' : '🔇 Unmute'}
             </button>
 
-            <button
-              type="button"
-              onClick={toggleCamera}
-              style={controlBtnStyle(videoEnabled ? '#334155' : '#dc2626')}
-            >
+            {/* STUDENT: Clickable Attendance Notification right next to Mic */}
+            {!isTeacher && attendancePopup && (
+              <button
+                type="button"
+                disabled={attendanceSubmitting}
+                onClick={handleStudentClickAttendance}
+                style={{
+                  padding: '10px 16px',
+                  borderRadius: 10,
+                  border: '2px solid #86efac',
+                  background: '#16a34a',
+                  color: '#ffffff',
+                  fontWeight: 800,
+                  fontSize: '0.88rem',
+                  cursor: 'pointer',
+                  boxShadow: '0 0 18px rgba(34, 197, 94, 0.7)',
+                }}
+              >
+                {attendanceSubmitting
+                  ? 'Marking...'
+                  : `🔔 Click for Attendance (${attendanceSecondsLeft}s)`}
+              </button>
+            )}
+
+            {/* TEACHER: Take Attendance button right next to Mic */}
+            {isTeacher && (
+              <button
+                type="button"
+                disabled={sendingAttendance}
+                onClick={sendAttendanceNotification}
+                style={controlBtnStyle('#16a34a')}
+              >
+                {sendingAttendance ? 'Sending...' : '✅ Take Attendance'}
+              </button>
+            )}
+
+            <button type="button" onClick={toggleCamera} style={controlBtnStyle(videoEnabled ? '#334155' : '#dc2626')}>
               {videoEnabled ? '📹 Stop Video' : '📷 Start Video'}
             </button>
 
-            <button
-              type="button"
-              onClick={toggleScreenShare}
-              style={controlBtnStyle(isScreenSharing ? '#16a34a' : '#334155')}
-            >
+            <button type="button" onClick={toggleScreenShare} style={controlBtnStyle(isScreenSharing ? '#16a34a' : '#334155')}>
               {isScreenSharing ? '🖥️ Stop Share' : '🖥️ Share Screen'}
             </button>
 
-            <button
-              type="button"
-              onClick={toggleHand}
-              style={controlBtnStyle(handRaised ? '#eab308' : '#334155', handRaised ? '#111827' : '#fff')}
-            >
+            <button type="button" onClick={toggleHand} style={controlBtnStyle(handRaised ? '#eab308' : '#334155', handRaised ? '#111827' : '#fff')}>
               {handRaised ? '✋ Lower Hand' : '✋ Raise Hand'}
             </button>
 
-            <button
-              type="button"
-              onClick={() => setSidePanel((p) => (p === 'chat' ? null : 'chat'))}
-              style={controlBtnStyle(sidePanel === 'chat' ? '#2563eb' : '#334155')}
-            >
+            <button type="button" onClick={() => setSidePanel((p) => (p === 'chat' ? null : 'chat'))} style={controlBtnStyle(sidePanel === 'chat' ? '#2563eb' : '#334155')}>
               💬 Chat ({chatMessages.length})
             </button>
 
@@ -1580,27 +1306,12 @@ export default function VideoConference({ apiUrl, token, user }) {
                 <button
                   type="button"
                   onClick={() => setSidePanel((p) => (p === 'lobby' ? null : 'lobby'))}
-                  style={controlBtnStyle(
-                    pendingList.length > 0 ? '#ca8a04' : sidePanel === 'lobby' ? '#2563eb' : '#334155'
-                  )}
+                  style={controlBtnStyle(pendingList.length > 0 ? '#ca8a04' : sidePanel === 'lobby' ? '#2563eb' : '#334155')}
                 >
                   👥 Admin Lobby {pendingList.length > 0 ? `(${pendingList.length} waiting)` : `(${approvedList.length})`}
                 </button>
 
-                <button
-                  type="button"
-                  disabled={sendingAttendance}
-                  onClick={sendAttendancePopup}
-                  style={controlBtnStyle('#16a34a')}
-                >
-                  {sendingAttendance ? 'Sending...' : '✅ Send Attendance Popup'}
-                </button>
-
-                <button
-                  type="button"
-                  onClick={muteAllStudents}
-                  style={controlBtnStyle('#ea580c')}
-                >
+                <button type="button" onClick={muteAllStudents} style={controlBtnStyle('#ea580c')}>
                   🔇 Mute All
                 </button>
               </>
@@ -1610,7 +1321,7 @@ export default function VideoConference({ apiUrl, token, user }) {
       )}
 
       {/* =====================================================================
-          MINIMIZED FLOATING POPUP WINDOW (PICTURE-IN-PICTURE OVERLAY)
+          MINIMIZED FLOATING POPUP WINDOW
          ===================================================================== */}
       {isInCall && isMinimized && (
         <div
@@ -1629,34 +1340,11 @@ export default function VideoConference({ apiUrl, token, user }) {
             boxShadow: '0 18px 44px rgba(0, 0, 0, 0.48)',
           }}
         >
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              padding: '8px 12px',
-              background: '#0f172a',
-              borderBottom: '1px solid #1f2937',
-              fontSize: '0.8rem',
-            }}
-          >
+          <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', padding: '8px 12px', background: '#0f172a', borderBottom: '1px solid #1f2937', fontSize: '0.8rem' }}>
             <strong style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
               🔴 {activeRoom.subject_name} ({activeRoom.room_code})
             </strong>
-            <button
-              type="button"
-              onClick={() => setIsMinimized(false)}
-              style={{
-                padding: '4px 9px',
-                borderRadius: 6,
-                border: 'none',
-                background: '#2563eb',
-                color: '#fff',
-                fontWeight: 700,
-                fontSize: '0.74rem',
-                cursor: 'pointer',
-              }}
-            >
+            <button type="button" onClick={() => setIsMinimized(false)} style={{ padding: '4px 9px', borderRadius: 6, border: 'none', background: '#2563eb', color: '#fff', fontWeight: 700, fontSize: '0.74rem', cursor: 'pointer' }}>
               ⤢ Expand
             </button>
           </div>
@@ -1676,181 +1364,30 @@ export default function VideoConference({ apiUrl, token, user }) {
             />
           </div>
 
-          <div
-            style={{
-              display: 'flex',
-              justifyContent: 'space-between',
-              gap: 6,
-              padding: '8px 10px',
-              background: '#0f172a',
-              borderTop: '1px solid #1f2937',
-            }}
-          >
-            <button
-              type="button"
-              onClick={toggleMic}
-              style={{
-                flex: 1,
-                padding: '6px',
-                borderRadius: 6,
-                border: 'none',
-                background: audioEnabled ? '#334155' : '#dc2626',
-                color: '#fff',
-                fontWeight: 600,
-                fontSize: '0.76rem',
-                cursor: 'pointer',
-              }}
-            >
+          {!isTeacher && attendancePopup && (
+            <div style={{ padding: '0 10px 8px' }}>
+              <button
+                type="button"
+                disabled={attendanceSubmitting}
+                onClick={handleStudentClickAttendance}
+                style={{ width: '100%', padding: '8px', borderRadius: 8, border: 'none', background: '#16a34a', color: '#fff', fontWeight: 800, fontSize: '0.8rem', cursor: 'pointer' }}
+              >
+                🔔 Click for Attendance ({attendanceSecondsLeft}s)
+              </button>
+            </div>
+          )}
+
+          <div style={{ display: 'flex', justifyContent: 'space-between', gap: 6, padding: '8px 10px', background: '#0f172a', borderTop: '1px solid #1f2937' }}>
+            <button type="button" onClick={toggleMic} style={{ flex: 1, padding: 6, borderRadius: 6, border: 'none', background: audioEnabled ? '#334155' : '#dc2626', color: '#fff', fontWeight: 600, fontSize: '0.76rem', cursor: 'pointer' }}>
               {audioEnabled ? 'Mute' : 'Unmute'}
             </button>
-            <button
-              type="button"
-              onClick={() => setIsMinimized(false)}
-              style={{
-                flex: 1,
-                padding: '6px',
-                borderRadius: 6,
-                border: 'none',
-                background: '#2563eb',
-                color: '#fff',
-                fontWeight: 600,
-                fontSize: '0.76rem',
-                cursor: 'pointer',
-              }}
-            >
+            <button type="button" onClick={() => setIsMinimized(false)} style={{ flex: 1, padding: 6, borderRadius: 6, border: 'none', background: '#2563eb', color: '#fff', fontWeight: 600, fontSize: '0.76rem', cursor: 'pointer' }}>
               Full Screen
             </button>
-            <button
-              type="button"
-              onClick={isTeacher ? endClass : leaveCallStudent}
-              style={{
-                flex: 1,
-                padding: '6px',
-                borderRadius: 6,
-                border: 'none',
-                background: '#dc2626',
-                color: '#fff',
-                fontWeight: 600,
-                fontSize: '0.76rem',
-                cursor: 'pointer',
-              }}
-            >
+            <button type="button" onClick={isTeacher ? endClass : leaveCallStudent} style={{ flex: 1, padding: 6, borderRadius: 6, border: 'none', background: '#dc2626', color: '#fff', fontWeight: 600, fontSize: '0.76rem', cursor: 'pointer' }}>
               {isTeacher ? 'End' : 'Leave'}
             </button>
           </div>
-        </div>
-      )}
-
-      {/* =====================================================================
-          STUDENT LIVE ATTENDANCE CHECK POPUP MODAL
-         ===================================================================== */}
-      {!isTeacher && attendancePopup && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 10001,
-            background: 'rgba(15, 23, 42, 0.72)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            padding: 16,
-          }}
-        >
-          <form
-            onSubmit={submitStudentAttendance}
-            style={{
-              width: '100%',
-              maxWidth: 420,
-              background: '#ffffff',
-              color: '#0f172a',
-              borderRadius: 18,
-              padding: 24,
-              boxShadow: '0 24px 60px rgba(0,0,0,0.35)',
-            }}
-          >
-            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 10 }}>
-              <span
-                style={{
-                  background: '#dcfce7',
-                  color: '#166534',
-                  padding: '4px 10px',
-                  borderRadius: 999,
-                  fontSize: '0.75rem',
-                  fontWeight: 800,
-                }}
-              >
-                LIVE ATTENDANCE CHECK
-              </span>
-              <span style={{ fontWeight: 800, color: '#dc2626', fontSize: '0.9rem' }}>
-                ⏱ {attendanceSecondsLeft}s left
-              </span>
-            </div>
-
-            <h3 style={{ margin: '6px 0 4px', fontSize: '1.2rem' }}>
-              Mark Your Attendance
-            </h3>
-            <p style={{ margin: '0 0 16px', fontSize: '0.88rem', color: '#475569' }}>
-              Your teacher sent an attendance check for <strong>{attendancePopup.subject}</strong>. Tick the box below to be marked present.
-            </p>
-
-            <label
-              style={{
-                display: 'flex',
-                alignItems: 'center',
-                gap: 12,
-                padding: '14px',
-                borderRadius: 12,
-                border: attendanceChecked ? '2px solid #16a34a' : '2px solid #cbd5e1',
-                background: attendanceChecked ? '#f0fdf4' : '#f8fafc',
-                cursor: 'pointer',
-                marginBottom: 16,
-                fontWeight: 700,
-              }}
-            >
-              <input
-                type="checkbox"
-                checked={attendanceChecked}
-                onChange={(e) => setAttendanceChecked(e.target.checked)}
-                style={{ width: 20, height: 20, accentColor: '#16a34a', cursor: 'pointer' }}
-              />
-              <span>Yes, I am present in this class</span>
-            </label>
-
-            {attendanceResult && (
-              <div
-                style={{
-                  padding: '9px 12px',
-                  borderRadius: 8,
-                  marginBottom: 12,
-                  fontSize: '0.86rem',
-                  fontWeight: 700,
-                  background: attendanceResult.startsWith('Error:') ? '#fee2e2' : '#dcfce7',
-                  color: attendanceResult.startsWith('Error:') ? '#991b1b' : '#166534',
-                }}
-              >
-                {attendanceResult}
-              </div>
-            )}
-
-            <button
-              type="submit"
-              disabled={!attendanceChecked || attendanceSubmitting}
-              style={{
-                width: '100%',
-                padding: '12px',
-                borderRadius: 10,
-                border: 'none',
-                background: attendanceChecked ? '#16a34a' : '#94a3b8',
-                color: '#ffffff',
-                fontWeight: 800,
-                fontSize: '0.95rem',
-                cursor: attendanceChecked ? 'pointer' : 'not-allowed',
-              }}
-            >
-              {attendanceSubmitting ? 'Recording Attendance...' : 'Confirm Attendance ✓'}
-            </button>
-          </form>
         </div>
       )}
     </div>

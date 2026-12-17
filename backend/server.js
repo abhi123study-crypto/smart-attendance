@@ -677,7 +677,7 @@ app.post('/api/meetings/:code/end', authenticateRole('teacher'), async (req, res
   }
 });
 
-// 8D. Student: Enter Unique Key to Request Joining (Waiting Room + 60-Student Cap)
+// 8D. Student: Enter Unique Key to Request Joining (Strict Waiting Room + 60-Student Cap)
 app.post('/api/meetings/request-join', authenticateRole('student'), async (req, res) => {
   const roomCode = (req.body.roomCode || '').trim().toUpperCase();
   if (!roomCode) {
@@ -701,13 +701,13 @@ app.post('/api/meetings/request-join', authenticateRole('student'), async (req, 
       return res.status(403).json({ error: 'Class is full (maximum 60 students reached).' });
     }
 
+    // Always place student into waiting room ('pending') unless permanently removed by teacher
     const partRes = await pool.query(
       `INSERT INTO meeting_participants (meeting_id, student_id, status)
        VALUES ($1, $2, 'pending')
        ON CONFLICT (meeting_id, student_id)
        DO UPDATE SET status = CASE
          WHEN meeting_participants.status = 'removed' THEN 'removed'
-         WHEN meeting_participants.status = 'approved' THEN 'approved'
          ELSE 'pending'
        END,
        updated_at = NOW()
@@ -788,11 +788,23 @@ app.post('/api/meetings/:code/manage', authenticateRole('teacher'), async (req, 
     if (meetingRes.rows.length === 0) {
       return res.status(404).json({ error: 'Meeting not found.' });
     }
+    const meetingId = meetingRes.rows[0].meeting_id;
+
+    if (action === 'approved') {
+      const countRes = await pool.query(
+        `SELECT COUNT(*)::int AS active_count FROM meeting_participants
+         WHERE meeting_id = $1 AND status = 'approved'`,
+        [meetingId]
+      );
+      if (countRes.rows[0].active_count >= 60) {
+        return res.status(403).json({ error: 'Class is full (maximum 60 students reached).' });
+      }
+    }
 
     await pool.query(
       `UPDATE meeting_participants SET status = $1, updated_at = NOW()
        WHERE meeting_id = $2 AND student_id = $3`,
-      [action, meetingRes.rows[0].meeting_id, studentId]
+      [action, meetingId, studentId]
     );
 
     if (action === 'removed') {
