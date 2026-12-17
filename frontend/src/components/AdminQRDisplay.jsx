@@ -1,10 +1,25 @@
 import { useEffect, useState, useCallback, useRef } from 'react';
 import { QRCodeSVG } from 'qrcode.react';
+import AttendanceReportExport from './AttendanceReportExport';
+import VideoConference from './VideoConference';
 
-export default function AdminQRDisplay({ token, apiBase }) {
+function getTeacherNameFromToken(token) {
+  try {
+    const payload = JSON.parse(atob(token.split('.')[1]));
+    return payload.name || 'Teacher';
+  } catch {
+    return 'Teacher';
+  }
+}
+
+export default function AdminQRDisplay({ token, apiBase, user }) {
   const baseUrl = (apiBase || import.meta.env.VITE_API_URL || '').replace(/\/$/, '');
+  const teacherUser = {
+    role: 'teacher',
+    full_name: user?.full_name || getTeacherNameFromToken(token),
+  };
 
-  // 'roster' = Page 1 | 'session' = Page 2 (Live QR) | 'history' = Page 3 (All Class Records)
+  // 'roster' | 'session' | 'history' | 'report' | 'video'
   const [page, setPage] = useState('roster');
   const [classNameInput, setClassNameInput] = useState('');
   const [searchQuery, setSearchQuery] = useState('');
@@ -231,8 +246,10 @@ export default function AdminQRDisplay({ token, apiBase }) {
       ? Math.round((selectedRecord.presentCount / selectedRecord.totalStudents) * 100)
       : 0;
 
+  const isWidePage = page === 'report' || page === 'video';
+
   return (
-    <div style={{ maxWidth: 560, margin: '0 auto', padding: '1rem' }}>
+    <div style={{ maxWidth: isWidePage ? 1050 : 560, margin: '0 auto', padding: '1rem' }}>
       {error && (
         <div
           style={{
@@ -295,6 +312,40 @@ export default function AdminQRDisplay({ token, apiBase }) {
                 }}
               >
                 Class History
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPage('report')}
+                style={{
+                  background: '#16a34a',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: 10,
+                  padding: '10px 14px',
+                  fontWeight: 700,
+                  fontSize: '0.85rem',
+                  cursor: 'pointer',
+                }}
+              >
+                NC/DC Export
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setPage('video')}
+                style={{
+                  background: '#7c3aed',
+                  color: '#ffffff',
+                  border: 'none',
+                  borderRadius: 10,
+                  padding: '10px 14px',
+                  fontWeight: 700,
+                  fontSize: '0.85rem',
+                  cursor: 'pointer',
+                }}
+              >
+                Video Class
               </button>
 
               {qrToken && (
@@ -784,7 +835,6 @@ export default function AdminQRDisplay({ token, apiBase }) {
             </button>
           </div>
 
-          {/* VIEW A: LIST OF ALL CLASSES TAKEN */}
           {!selectedRecord && (
             <div>
               <h2 style={{ margin: '0 0 12px', fontSize: '1.2rem', color: '#111827' }}>
@@ -901,7 +951,6 @@ export default function AdminQRDisplay({ token, apiBase }) {
             </div>
           )}
 
-          {/* VIEW B: SELECTED CLASS DETAILED PRESENT / ABSENT RECORD */}
           {selectedRecord && (
             <div>
               <div
@@ -1142,6 +1191,58 @@ export default function AdminQRDisplay({ token, apiBase }) {
               </div>
             </div>
           )}
+        </div>
+      )}
+
+      {/* =====================================================================
+          PAGE 4: NC / DC & NORMAL PERFORMANCE REPORT (EXCEL / CSV EXPORT)
+         ===================================================================== */}
+      {page === 'report' && (
+        <div>
+          <button
+            type="button"
+            onClick={() => setPage('roster')}
+            style={{
+              padding: '8px 12px',
+              borderRadius: 8,
+              border: '1px solid #d1d5db',
+              background: '#ffffff',
+              color: '#374151',
+              fontWeight: 600,
+              fontSize: '0.85rem',
+              cursor: 'pointer',
+              marginBottom: 12,
+            }}
+          >
+            ← Back to Student List
+          </button>
+          <AttendanceReportExport apiUrl={baseUrl} token={token} />
+        </div>
+      )}
+
+      {/* =====================================================================
+          PAGE 5: LIVE VIDEO CONFERENCE CLASS (UP TO 60 STUDENTS + ADMIN LOBBY)
+         ===================================================================== */}
+      {page === 'video' && (
+        <div>
+          <button
+            type="button"
+            onClick={() => setPage('roster')}
+            style={{
+              padding: '8px 12px',
+              borderRadius: 8,
+              border: '1px solid #d1d5db',
+              background: '#ffffff',
+              color: '#374151',
+              fontWeight: 600,
+              fontSize: '0.85rem',
+              cursor: 'pointer',
+              marginBottom: 12,
+            }}
+          >
+            ← Back to Student List
+          </button>
+          <VideoConference apiUrl={baseUrl} token={token} user={teacherUser} />
         </div>
       )}
     </div>

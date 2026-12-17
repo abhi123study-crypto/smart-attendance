@@ -1,12 +1,22 @@
 require('dotenv').config();
+const http = require('http');
 const express = require('express');
 const cors = require('cors');
 const crypto = require('crypto');
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
 const { Pool } = require('pg');
+const { Server } = require('socket.io');
 
 const app = express();
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: {
+    origin: '*',
+    methods: ['GET', 'POST'],
+  },
+});
+
 app.use(cors());
 app.use(express.json());
 
@@ -24,10 +34,12 @@ const pool = new Pool(
 
 const JWT_SECRET = process.env.JWT_SECRET || 'smart_attendance_prod_secret_2026';
 
-// Automatically align schema & defaults on startup
+// Automatically align schema, defaults & video meeting tables on startup
 async function ensureSchema() {
   try {
     await pool.query(`
+      CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
+
       ALTER TABLE users DROP CONSTRAINT IF EXISTS users_role_check;
       ALTER TABLE users ADD CONSTRAINT users_role_check CHECK (role IN ('admin', 'member', 'teacher', 'student'));
       ALTER TABLE users ADD COLUMN IF NOT EXISTS roll_number VARCHAR(50);
@@ -40,6 +52,24 @@ async function ensureSchema() {
       ALTER TABLE sessions ALTER COLUMN qr_secret SET DEFAULT 'default_qr_secret';
       ALTER TABLE sessions ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEFAULT TRUE;
       ALTER TABLE sessions ADD COLUMN IF NOT EXISTS created_at TIMESTAMPTZ DEFAULT NOW();
+
+      CREATE TABLE IF NOT EXISTS meetings (
+        meeting_id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        room_code VARCHAR(20) UNIQUE NOT NULL,
+        teacher_id UUID REFERENCES users(user_id) ON DELETE CASCADE,
+        subject_name VARCHAR(100) DEFAULT 'Live Class',
+        is_active BOOLEAN DEFAULT TRUE,
+        created_at TIMESTAMPTZ DEFAULT NOW()
+      );
+
+      CREATE TABLE IF NOT EXISTS meeting_participants (
+        id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
+        meeting_id UUID REFERENCES meetings(meeting_id) ON DELETE CASCADE,
+        student_id UUID REFERENCES users(user_id) ON DELETE CASCADE,
+        status VARCHAR(20) DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'rejected', 'removed')),
+        updated_at TIMESTAMPTZ DEFAULT NOW(),
+        UNIQUE (meeting_id, student_id)
+      );
     `);
 
     const legacyCols = await pool.query(`
@@ -54,7 +84,7 @@ async function ensureSchema() {
       await pool.query(`ALTER TABLE sessions ALTER COLUMN "${row.column_name}" DROP NOT NULL`);
     }
 
-    console.log('Database schema verified');
+    console.log('Database schema & meeting tables verified');
   } catch (err) {
     console.error('Schema check warning:', err.message);
   }
@@ -365,6 +395,7 @@ app.get('/api/session-logs', authenticateRole('teacher'), async (req, res) => {
     res.status(500).json({ error: err.message });
   }
 });
+
 // 5B. Teacher: List Every Class Session Taken
 app.get('/api/sessions/history', authenticateRole('teacher'), async (req, res) => {
   try {
@@ -504,5 +535,413 @@ app.get('/api/student/dashboard', authenticateRole('student'), async (req, res) 
   }
 });
 
+// 7. Teacher: Student Performance & NC/DC Report (Normal >= 75%, NC 60-74.9%, DC < 60%)
+app.get('/api/teacher/attendance-report', authenticateRole('teacher'), async (req, res) => {
+  try {
+    const subjectsRes = await pool.query(`
+      SELECT DISTINCT COALESCE(subject_name, title, 'General Lecture') AS subject_name
+      FROM sessions
+      ORDER BY subject_name ASC
+    `);
+    const subjects = subjectsRes.rows.map((r) => r.subject_name);
+
+    const studentsRes = await pool.query(`
+      SELECT user_id, full_name, roll_number, email
+      FROM users
+      WHERE role IN ('student', 'member')
+      ORDER BY roll_number ASC NULLS LAST, full_name ASC
+    `);
+
+    const totalsRes = await pool.query(`
+      SELECT COALESCE(subject_name, title, 'General Lecture') AS subject_name,
+             COUNT(DISTINCT session_id)::int AS total_classes
+      FROM sessions
+      GROUP BY COALESCE(subject_name, title, 'General Lecture')
+    `);
+    const subjectTotals = {};
+    totalsRes.rows.forEach((r) => {
+      subjectTotals[r.subject_name] = r.total_classes;
+    });
+
+    const attendedRes = await pool.query(`
+      SELECT a.student_id,
+             COALESCE(s.subject_name, s.title, 'General Lecture') AS subject_name,
+             COUNT(DISTINCT a.session_id)::int AS attended_classes
+      FROM attendance_logs a
+      JOIN sessions s ON a.session_id = s.session_id
+      GROUP BY a.student_id, COALESCE(s.subject_name, s.title, 'General Lecture')
+    `);
+
+    const attendedMap = {};
+    attendedRes.rows.forEach((r) => {
+      if (!attendedMap[r.student_id]) attendedMap[r.student_id] = {};
+      attendedMap[r.student_id][r.subject_name] = r.attended_classes;
+    });
+
+    const totalAllClasses = Object.values(subjectTotals).reduce((a, b) => a + b, 0);
+
+    const report = studentsRes.rows.map((student) => {
+      const subjectBreakdown = {};
+      let totalAttended = 0;
+
+      subjects.forEach((sub) => {
+        const total = subjectTotals[sub] || 0;
+        const attended = attendedMap[student.user_id]?.[sub] || 0;
+        totalAttended += attended;
+        const pct = total > 0 ? Number(((attended / total) * 100).toFixed(1)) : 0;
+        subjectBreakdown[sub] = { attended, total, percentage: pct };
+      });
+
+      const overallPercentage =
+        totalAllClasses > 0 ? Number(((totalAttended / totalAllClasses) * 100).toFixed(1)) : 0;
+
+      let status = 'Normal';
+      if (overallPercentage < 60) status = 'DC';
+      else if (overallPercentage < 75) status = 'NC';
+
+      return {
+        user_id: student.user_id,
+        roll_number: student.roll_number || 'N/A',
+        full_name: student.full_name,
+        email: student.email,
+        total_attended: totalAttended,
+        total_classes: totalAllClasses,
+        overall_percentage: overallPercentage,
+        status,
+        subjects: subjectBreakdown,
+      };
+    });
+
+    res.json({ subjects, report });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==========================================
+// 8. CUSTOM WEBRTC VIDEO CONFERENCE (ADMIN LOBBY + UNIQUE KEY)
+// ==========================================
+
+// 8A. Teacher: Create Video Class & Generate Unique Key
+app.post('/api/meetings/create', authenticateRole('teacher'), async (req, res) => {
+  const subject = (req.body.subject || 'Live Class').trim();
+  const roomCode = 'CLS-' + crypto.randomBytes(3).toString('hex').toUpperCase();
+  try {
+    await pool.query('UPDATE meetings SET is_active = FALSE WHERE teacher_id = $1 AND is_active = TRUE', [
+      req.user.id,
+    ]);
+    const result = await pool.query(
+      `INSERT INTO meetings (room_code, teacher_id, subject_name, is_active)
+       VALUES ($1, $2, $3, TRUE) RETURNING *`,
+      [roomCode, req.user.id, subject]
+    );
+    res.json({ meeting: result.rows[0] });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 8B. Teacher: Get Currently Active Video Class (persists across refresh)
+app.get('/api/meetings/active', authenticateRole('teacher'), async (req, res) => {
+  try {
+    const result = await pool.query(
+      'SELECT * FROM meetings WHERE teacher_id = $1 AND is_active = TRUE ORDER BY created_at DESC LIMIT 1',
+      [req.user.id]
+    );
+    res.json({ meeting: result.rows[0] || null });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 8C. Teacher: End Active Video Class & Disconnect Everyone
+app.post('/api/meetings/:code/end', authenticateRole('teacher'), async (req, res) => {
+  const roomCode = req.params.code.toUpperCase();
+  try {
+    await pool.query('UPDATE meetings SET is_active = FALSE WHERE room_code = $1 AND teacher_id = $2', [
+      roomCode,
+      req.user.id,
+    ]);
+    io.to(roomCode).emit('meeting-ended');
+    io.in(roomCode).socketsLeave(roomCode);
+    res.json({ message: 'Video class ended.' });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 8D. Student: Enter Unique Key to Request Joining (Waiting Room + 60-Student Cap)
+app.post('/api/meetings/request-join', authenticateRole('student'), async (req, res) => {
+  const roomCode = (req.body.roomCode || '').trim().toUpperCase();
+  if (!roomCode) {
+    return res.status(400).json({ error: 'Please enter the unique class key.' });
+  }
+  try {
+    const meetingRes = await pool.query('SELECT * FROM meetings WHERE room_code = $1 AND is_active = TRUE', [
+      roomCode,
+    ]);
+    if (meetingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Invalid or ended class key.' });
+    }
+    const meeting = meetingRes.rows[0];
+
+    const countRes = await pool.query(
+      `SELECT COUNT(*)::int AS active_count FROM meeting_participants
+       WHERE meeting_id = $1 AND status = 'approved'`,
+      [meeting.meeting_id]
+    );
+    if (countRes.rows[0].active_count >= 60) {
+      return res.status(403).json({ error: 'Class is full (maximum 60 students reached).' });
+    }
+
+    const partRes = await pool.query(
+      `INSERT INTO meeting_participants (meeting_id, student_id, status)
+       VALUES ($1, $2, 'pending')
+       ON CONFLICT (meeting_id, student_id)
+       DO UPDATE SET status = CASE
+         WHEN meeting_participants.status = 'removed' THEN 'removed'
+         WHEN meeting_participants.status = 'approved' THEN 'approved'
+         ELSE 'pending'
+       END,
+       updated_at = NOW()
+       RETURNING status`,
+      [meeting.meeting_id, req.user.id]
+    );
+
+    io.to(roomCode).emit('lobby-updated');
+    res.json({ status: partRes.rows[0].status, subject: meeting.subject_name, roomCode });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 8E. Student: Poll Approval / Removal Status
+app.get('/api/meetings/:code/status', authenticateRole('student'), async (req, res) => {
+  try {
+    const meetingRes = await pool.query('SELECT * FROM meetings WHERE room_code = $1', [
+      req.params.code.toUpperCase(),
+    ]);
+    if (meetingRes.rows.length === 0 || !meetingRes.rows[0].is_active) {
+      return res.json({ status: 'ended' });
+    }
+    const partRes = await pool.query(
+      'SELECT status FROM meeting_participants WHERE meeting_id = $1 AND student_id = $2',
+      [meetingRes.rows[0].meeting_id, req.user.id]
+    );
+    res.json({
+      status: partRes.rows[0]?.status || 'pending',
+      subject: meetingRes.rows[0].subject_name,
+    });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 8F. Teacher: List Waiting Requests & Approved Students
+app.get('/api/meetings/:code/participants', authenticateRole('teacher'), async (req, res) => {
+  try {
+    const meetingRes = await pool.query('SELECT * FROM meetings WHERE room_code = $1 AND teacher_id = $2', [
+      req.params.code.toUpperCase(),
+      req.user.id,
+    ]);
+    if (meetingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Meeting not found.' });
+    }
+
+    const parts = await pool.query(
+      `SELECT u.user_id, u.full_name, u.roll_number, p.status
+       FROM meeting_participants p
+       JOIN users u ON p.student_id = u.user_id
+       WHERE p.meeting_id = $1
+       ORDER BY p.updated_at DESC`,
+      [meetingRes.rows[0].meeting_id]
+    );
+    res.json({ participants: parts.rows });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// 8G. Teacher: Approve, Reject, or Immediately Kick/Remove a Student
+app.post('/api/meetings/:code/manage', authenticateRole('teacher'), async (req, res) => {
+  const { studentId, action } = req.body;
+  const roomCode = req.params.code.toUpperCase();
+  if (!['approved', 'rejected', 'removed'].includes(action)) {
+    return res.status(400).json({ error: 'Invalid action.' });
+  }
+  try {
+    const meetingRes = await pool.query('SELECT * FROM meetings WHERE room_code = $1 AND teacher_id = $2', [
+      roomCode,
+      req.user.id,
+    ]);
+    if (meetingRes.rows.length === 0) {
+      return res.status(404).json({ error: 'Meeting not found.' });
+    }
+
+    await pool.query(
+      `UPDATE meeting_participants SET status = $1, updated_at = NOW()
+       WHERE meeting_id = $2 AND student_id = $3`,
+      [action, meetingRes.rows[0].meeting_id, studentId]
+    );
+
+    if (action === 'removed') {
+      const socketsInRoom = await io.in(roomCode).fetchSockets();
+      for (const s of socketsInRoom) {
+        if (String(s.user?.id) === String(studentId)) {
+          s.emit('kicked');
+          s.leave(roomCode);
+          io.to(roomCode).emit('peer-left', { socketId: s.id });
+        }
+      }
+    }
+
+    io.to(roomCode).emit('lobby-updated');
+    res.json({ message: `Student ${action}.` });
+  } catch (err) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+// ==========================================
+// 9. SOCKET.IO WEBRTC SIGNALING SERVER
+// ==========================================
+io.use((socket, next) => {
+  const rawToken = socket.handshake.auth?.token;
+  if (!rawToken) return next(new Error('Authentication required'));
+  try {
+    const decoded = jwt.verify(rawToken, JWT_SECRET);
+    const role = decoded.role === 'admin' ? 'teacher' : decoded.role === 'member' ? 'student' : decoded.role;
+    socket.user = { id: decoded.id, name: decoded.name || 'Participant', role };
+    next();
+  } catch {
+    next(new Error('Invalid session token'));
+  }
+});
+
+io.on('connection', (socket) => {
+  socket.on('join-room', async ({ roomCode }) => {
+    const code = (roomCode || '').trim().toUpperCase();
+    if (!code) return;
+
+    try {
+      const meetingRes = await pool.query('SELECT * FROM meetings WHERE room_code = $1 AND is_active = TRUE', [
+        code,
+      ]);
+      if (meetingRes.rows.length === 0) {
+        return socket.emit('room-error', { error: 'This video class is no longer active.' });
+      }
+      const meeting = meetingRes.rows[0];
+
+      if (socket.user.role === 'teacher') {
+        if (String(meeting.teacher_id) !== String(socket.user.id)) {
+          return socket.emit('room-error', { error: 'You are not the host of this class.' });
+        }
+      } else {
+        const partRes = await pool.query(
+          'SELECT status FROM meeting_participants WHERE meeting_id = $1 AND student_id = $2',
+          [meeting.meeting_id, socket.user.id]
+        );
+        if (partRes.rows[0]?.status !== 'approved') {
+          return socket.emit('room-error', { error: 'Wait for teacher approval before joining.' });
+        }
+      }
+
+      const socketsInRoom = await io.in(code).fetchSockets();
+      const existingPeers = socketsInRoom
+        .filter((s) => s.id !== socket.id)
+        .map((s) => ({
+          socketId: s.id,
+          user: s.user,
+          handRaised: Boolean(s.handRaised),
+          audioEnabled: s.audioEnabled !== false,
+          videoEnabled: s.videoEnabled !== false,
+        }));
+
+      socket.roomCode = code;
+      socket.handRaised = false;
+      socket.audioEnabled = true;
+      socket.videoEnabled = true;
+      socket.join(code);
+
+      socket.emit('existing-peers', { peers: existingPeers });
+      socket.to(code).emit('peer-joined', {
+        socketId: socket.id,
+        user: socket.user,
+      });
+    } catch (err) {
+      socket.emit('room-error', { error: err.message });
+    }
+  });
+
+  socket.on('webrtc-offer', ({ to, offer }) => {
+    io.to(to).emit('webrtc-offer', {
+      from: socket.id,
+      user: socket.user,
+      offer,
+    });
+  });
+
+  socket.on('webrtc-answer', ({ to, answer }) => {
+    io.to(to).emit('webrtc-answer', {
+      from: socket.id,
+      answer,
+    });
+  });
+
+  socket.on('webrtc-ice-candidate', ({ to, candidate }) => {
+    io.to(to).emit('webrtc-ice-candidate', {
+      from: socket.id,
+      candidate,
+    });
+  });
+
+  socket.on('chat-message', ({ text }) => {
+    if (!socket.roomCode || !text?.trim()) return;
+    io.to(socket.roomCode).emit('chat-message', {
+      id: crypto.randomBytes(4).toString('hex'),
+      senderName: socket.user.name,
+      role: socket.user.role,
+      text: text.trim(),
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
+    });
+  });
+
+  socket.on('toggle-hand', ({ raised }) => {
+    if (!socket.roomCode) return;
+    socket.handRaised = Boolean(raised);
+    socket.to(socket.roomCode).emit('peer-hand-updated', {
+      socketId: socket.id,
+      raised: socket.handRaised,
+    });
+  });
+
+  socket.on('media-state', ({ audioEnabled, videoEnabled }) => {
+    if (!socket.roomCode) return;
+    socket.audioEnabled = audioEnabled;
+    socket.videoEnabled = videoEnabled;
+    socket.to(socket.roomCode).emit('peer-media-updated', {
+      socketId: socket.id,
+      audioEnabled,
+      videoEnabled,
+    });
+  });
+
+  socket.on('teacher-mute-all', () => {
+    if (!socket.roomCode || socket.user.role !== 'teacher') return;
+    socket.to(socket.roomCode).emit('force-mute');
+  });
+
+  socket.on('disconnect', () => {
+    if (socket.roomCode) {
+      socket.to(socket.roomCode).emit('peer-left', { socketId: socket.id });
+    }
+  });
+});
+
+// JSON 404 fallback for unknown /api routes
+app.use('/api', (req, res) => {
+  res.status(404).json({ error: `API route not found: ${req.originalUrl}` });
+});
+
 const PORT = process.env.PORT || 5000;
-app.listen(PORT, () => console.log(`Backend running on http://localhost:${PORT}`));
+server.listen(PORT, () => console.log(`Backend running on http://localhost:${PORT}`));
