@@ -178,7 +178,7 @@ export default function StudentDashboard({ user, token, apiBase, onLogout }) {
                         : 'transparent',
                     color:
                       item.id === 'video' && activeTab !== 'video'
-                        ? '#6d28d9'
+                        ? '#332a41'
                         : activeTab === item.id && !selectedSubject
                         ? '#1d4ed8'
                         : '#475569',
