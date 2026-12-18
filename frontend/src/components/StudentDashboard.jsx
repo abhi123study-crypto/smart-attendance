@@ -521,7 +521,7 @@ export default function StudentDashboard({ user, token, apiBase, onLogout }) {
                     justifyContent: 'space-between',
                     alignItems: 'center',
                     cursor: 'pointer',
-                    boxShadow: '0 6px 16px rgba(109, 40, 217, 0.22)',
+                    boxShadow: '0 6px 16px rgba(165, 59, 45, 0.22)',
                   }}
                 >
                   <div>
