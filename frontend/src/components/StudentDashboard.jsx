@@ -264,7 +264,7 @@ export default function StudentDashboard({ user, token, apiBase, onLogout }) {
 
             <div
               style={{
-                background: '#ffffff',
+                background: '#fc6262',
                 borderRadius: 20,
                 padding: '22px',
                 display: 'flex',
@@ -380,7 +380,7 @@ export default function StudentDashboard({ user, token, apiBase, onLogout }) {
                 <h1 style={{ margin: 0, fontSize: isDesktop ? '1.6rem' : '1.3rem', fontWeight: 800, color: '#0f172a' }}>
                   Hello, {firstName} 👋
                 </h1>
-                <p style={{ margin: '2px 0 0', fontSize: '0.86rem', color: '#64748b' }}>
+                <p style={{ margin: '2px 0 0', fontSize: '0.99rem', color: '#2f6fc9' }}>
                   {isOnTrack ? "Keep going! You're doing great." : 'Stay consistent to boost your score.'}
                 </p>
               </div>
@@ -434,7 +434,7 @@ export default function StudentDashboard({ user, token, apiBase, onLogout }) {
               {/* Dark Blue Hero Attendance Card */}
               <div
                 style={{
-                  background: 'linear-gradient(135deg, #1e3a8a 0%, #1d4ed8 100%)',
+                  background: 'linear-gradient(135deg, #8394c4 0%, #1d4ed8 100%)',
                   borderRadius: 22,
                   padding: isDesktop ? '26px 28px' : '20px',
                   color: '#ffffff',
