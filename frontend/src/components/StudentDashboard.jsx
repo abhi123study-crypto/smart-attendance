@@ -377,7 +377,7 @@ export default function StudentDashboard({ user, token, apiBase, onLogout }) {
               }}
             >
               <div>
-                <h1 style={{ margin: 0, fontSize: isDesktop ? '1.6rem' : '1.3rem', fontWeight: 800, color: '#0f172a' }}>
+                <h1 style={{ margin: 0, fontSize: isDesktop ? '1.9rem' : '1.8rem', fontWeight: 800, color: '#154fd6' }}>
                   Hello, {firstName} 👋
                 </h1>
                 <p style={{ margin: '2px 0 0', fontSize: '0.99rem', color: '#2f6fc9' }}>
