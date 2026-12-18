@@ -434,7 +434,7 @@ export default function StudentDashboard({ user, token, apiBase, onLogout }) {
               {/* Dark Blue Hero Attendance Card */}
               <div
                 style={{
-                  background: 'linear-gradient(135deg, #8394c4 0%, #1d4ed8 100%)',
+                  background: 'linear-gradient(135deg, #000001 0%, #1d4ed8 100%)',
                   borderRadius: 22,
                   padding: isDesktop ? '26px 28px' : '20px',
                   color: '#ffffff',
