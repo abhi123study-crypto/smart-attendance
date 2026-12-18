@@ -526,7 +526,7 @@ export default function StudentDashboard({ user, token, apiBase, onLogout }) {
                 >
                   <div>
                     <div style={{ fontWeight: 800, fontSize: '0.94rem' }}>Live Video Classroom</div>
-                    <div style={{ fontSize: '0.78rem', opacity: 0.9 }}>
+                    <div style={{ fontSize: '0.90rem', opacity: 0.9 }}>
                       Enter your teacher's unique class key to join
                     </div>
                   </div>
